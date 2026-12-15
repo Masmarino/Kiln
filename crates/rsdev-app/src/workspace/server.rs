@@ -280,30 +280,28 @@ impl Workspace {
         });
     }
 
-    /// Ce que dit la partie droite de la barre d'état.
-    pub(super) fn server_status(&self) -> String {
-        if self.servers.is_empty() {
-            return String::new();
-        }
-        let active = self
-            .tabs
-            .get(self.active)
-            .and_then(|t| self.server_for(t.document.path()));
-        if let Some((name, activity)) =
-            active.and_then(|s| Some((s.spec.name, s.activity.as_ref()?)))
-        {
-            return format!("{name} : {activity}");
-        }
+    /// Les erreurs et les avertissements du serveur de langage et du linter, tous fichiers confondus.
+    pub(super) fn diagnostic_counts(&self) -> (usize, usize) {
         let all = self
             .servers
             .values()
             .flat_map(|s| s.diagnostics.values().flatten())
             .chain(self.lint.values().flatten());
         let count = |severity| all.clone().filter(|d| d.severity == Some(severity)).count();
-        format!(
-            "{} erreur(s), {} avertissement(s)",
+        (
             count(lsp_types::DiagnosticSeverity::ERROR),
-            count(lsp_types::DiagnosticSeverity::WARNING)
+            count(lsp_types::DiagnosticSeverity::WARNING),
         )
+    }
+
+    /// Le serveur est-il en train de travailler (indexation, analyse) ? Alors on affiche son activité, pas les comptes.
+    pub(super) fn server_activity(&self) -> Option<String> {
+        let tab = self.tabs.get(self.active)?;
+        let server = self.server_for(tab.document.path())?;
+        Some(format!(
+            "{} : {}",
+            server.spec.name,
+            server.activity.as_ref()?
+        ))
     }
 }

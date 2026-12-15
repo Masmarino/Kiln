@@ -62,19 +62,44 @@ impl Workspace {
                     .on_click(cx.listener(|this, _, window, cx| this.start_debugging(window, cx))),
             )
             .child(
-                tool("search", "search", "Chercher partout (⇧⌘A)")
-                    .on_click(cx.listener(|this, _, window, cx| this.open_commands(window, cx))),
-            )
-            .child(
                 tool("theme", "sun-moon", "Thème clair ou sombre")
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx))),
             );
+        // Le champ de recherche au centre : le chemin le plus court vers toute action.
+        let search = h_flex()
+            .id("title-search")
+            .flex_shrink_0()
+            .w(px(360.))
+            .h(px(26.))
+            .px_3()
+            .gap_2()
+            .items_center()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().sidebar)
+            .cursor_pointer()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .hover(|d| d.border_color(cx.theme().primary))
+            .child(icon("search").small())
+            .child(div().flex_1().child("Chercher partout"))
+            .child(div().text_xs().child("⇧⌘A"))
+            .on_click(cx.listener(|this, _, window, cx| this.open_commands(window, cx)));
         TitleBar::new().child(
             h_flex()
                 .w_full()
-                .justify_between()
-                .child(h_flex().min_w_0().gap_2().child(project).children(branch))
-                .child(right),
+                .gap_2()
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_2()
+                        .child(project)
+                        .children(branch),
+                )
+                .child(search)
+                .child(h_flex().flex_1().justify_end().child(right)),
         )
     }
 
@@ -427,7 +452,7 @@ impl Workspace {
 
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let bar = TabBar::new("tabs")
-            .underline()
+            .segmented()
             .selected_index(self.active)
             .on_click(cx.listener(|this, ix: &usize, window, cx| this.activate(*ix, window, cx)))
             .children(self.tabs.iter().enumerate().map(|(ix, tab)| {
@@ -506,16 +531,92 @@ impl Workspace {
             }))
     }
 
+    /// Une carte de l'écran d'accueil : l'action se lance au clic, son raccourci est rappelé à droite.
+    fn welcome_card<A: Action + Clone>(
+        &self,
+        id: &'static str,
+        glyph: &'static str,
+        label: &'static str,
+        keys: &'static str,
+        action: A,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        h_flex()
+            .id(id)
+            .w(px(272.))
+            .h(px(52.))
+            .px_3()
+            .gap_3()
+            .items_center()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().sidebar)
+            .cursor_pointer()
+            .hover(|d| d.bg(cx.theme().list_hover).border_color(cx.theme().primary))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .size(px(30.))
+                    .rounded(px(8.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(cx.theme().list_active)
+                    .child(icon(glyph).text_color(cx.theme().primary)),
+            )
+            .child(div().flex_1().text_sm().child(label))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(keys),
+            )
+            .on_click(cx.listener(move |_, _, window, cx| {
+                window.dispatch_action(Box::new(action.clone()), cx)
+            }))
+    }
+
     fn render_welcome(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let hint = |label: &'static str, keys: &'static str, cx: &App| {
-            h_flex()
-                .w(px(320.))
-                .justify_between()
-                .text_sm()
-                .child(div().text_color(cx.theme().muted_foreground).child(label))
-                .child(div().text_color(cx.theme().blue).child(keys))
+        let heading = |text: &'static str, cx: &App| {
+            div()
+                .w(px(560.))
+                .pt_6()
+                .pb_2()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(cx.theme().muted_foreground)
+                .child(text)
         };
-        let recent: Vec<_> = self
+        let row = |id: (&'static str, usize),
+                   glyph: &'static str,
+                   name: String,
+                   detail: String,
+                   cx: &App| {
+            h_flex()
+                .id(id)
+                .w(px(560.))
+                .px_3()
+                .py_1p5()
+                .gap_3()
+                .items_center()
+                .rounded(px(8.))
+                .cursor_pointer()
+                .text_sm()
+                .hover(|d| d.bg(cx.theme().list_hover))
+                .child(icon(glyph).text_color(cx.theme().primary))
+                .child(name)
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .truncate()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(detail),
+                )
+        };
+        let projects: Vec<_> = self
             .state
             .recent
             .iter()
@@ -528,68 +629,167 @@ impl Workspace {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                h_flex()
-                    .id(("recent", ix))
-                    .w(px(320.))
-                    .px_2()
-                    .py_1()
-                    .gap_2()
-                    .rounded_md()
-                    .text_sm()
-                    .hover(|d| d.bg(cx.theme().accent))
-                    .child(icon("folder").text_color(cx.theme().blue))
-                    .child(name)
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(path.display().to_string()),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_root(path.clone(), cx)))
+                row(
+                    ("recent", ix),
+                    "folder",
+                    name,
+                    path.display().to_string(),
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.set_root(path.clone(), cx)))
             })
             .collect();
-        v_flex()
-            .size_full()
+        let files: Vec<_> = self
+            .recent_files
+            .iter()
+            .filter(|p| self.root.is_some() && p.is_file())
+            .take(5)
+            .enumerate()
+            .map(|(ix, path)| {
+                let path = path.clone();
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let detail = self
+                    .root
+                    .as_deref()
+                    .and_then(|root| path.strip_prefix(root).ok())
+                    .unwrap_or(&path)
+                    .display()
+                    .to_string();
+                row(("recent-file", ix), "file-code", name, detail, cx).on_click(cx.listener(
+                    move |this, _, window, cx| this.open_at(path.clone(), None, window, cx),
+                ))
+            })
+            .collect();
+        let logo = div()
+            .size(px(64.))
+            .rounded(px(18.))
+            .flex()
             .items_center()
             .justify_center()
-            .gap_2()
-            .child(div().text_2xl().font_weight(FontWeight::BOLD).child("Kiln"))
+            .bg(cx.theme().primary)
+            .text_color(cx.theme().primary_foreground)
+            .text_size(px(34.))
+            .font_weight(FontWeight::BOLD)
+            .child("K");
+        v_flex()
+            .id("welcome")
+            .size_full()
+            .overflow_y_scroll()
+            .items_center()
+            .py_12()
             .child(
-                div()
-                    .pb_4()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Un IDE écrit en Rust"),
+                v_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(logo)
+                    .child(
+                        div()
+                            .pt_2()
+                            .text_size(px(30.))
+                            .font_weight(FontWeight::BOLD)
+                            .child("Kiln"),
+                    )
+                    .child(
+                        div()
+                            .pb_6()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Un IDE écrit en Rust · by SkollN"),
+                    ),
             )
             .when(self.root.is_none(), |d| {
                 d.child(
-                    Button::new("welcome-open")
-                        .label("Ouvrir un dossier…")
-                        .primary()
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_folder(&OpenFolder, window, cx)
-                        })),
+                    h_flex()
+                        .gap_3()
+                        .child(self.welcome_card(
+                            "w-open",
+                            "folder",
+                            "Ouvrir un dossier…",
+                            "⌘O",
+                            OpenFolder,
+                            cx,
+                        ))
+                        .child(self.welcome_card(
+                            "w-clone",
+                            "git-branch",
+                            "Cloner un dépôt…",
+                            "",
+                            GitClone,
+                            cx,
+                        )),
                 )
-                .when(!recent.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .pt_4()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("PROJETS RÉCENTS"),
-                    )
-                    .children(recent)
+                .when(!projects.is_empty(), |d| {
+                    d.child(heading("PROJETS RÉCENTS", cx)).children(projects)
                 })
             })
             .when(self.root.is_some(), |d| {
-                d.child(hint("Chercher une action", "⇧⌘A", cx))
-                    .child(hint("Aller au fichier", "⌘P", cx))
-                    .child(hint("Fichiers récents", "⌘E", cx))
-                    .child(hint("Chercher dans le projet", "⇧⌘F", cx))
-                    .child(hint("Lancer", "⌘R", cx))
-                    .child(hint("Déboguer", "⇧⌘D", cx))
+                d.child(
+                    v_flex()
+                        .gap_3()
+                        .child(
+                            h_flex()
+                                .gap_3()
+                                .child(self.welcome_card(
+                                    "w-search",
+                                    "search",
+                                    "Chercher partout",
+                                    "⇧⌘A",
+                                    SearchEverywhere,
+                                    cx,
+                                ))
+                                .child(self.welcome_card(
+                                    "w-file",
+                                    "file-code",
+                                    "Aller au fichier",
+                                    "⌘P",
+                                    FindFile,
+                                    cx,
+                                )),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_3()
+                                .child(self.welcome_card(
+                                    "w-recent",
+                                    "clock-arrow-left",
+                                    "Fichiers récents",
+                                    "⌘E",
+                                    RecentFiles,
+                                    cx,
+                                ))
+                                .child(self.welcome_card(
+                                    "w-text",
+                                    "folder",
+                                    "Chercher dans le projet",
+                                    "⇧⌘F",
+                                    FindText,
+                                    cx,
+                                )),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_3()
+                                .child(
+                                    self.welcome_card(
+                                        "w-run", "play", "Lancer", "⌘R", RunFirst, cx,
+                                    ),
+                                )
+                                .child(self.welcome_card(
+                                    "w-debug",
+                                    "bug",
+                                    "Déboguer",
+                                    "⇧⌘D",
+                                    StartDebug,
+                                    cx,
+                                )),
+                        ),
+                )
+                .when(!files.is_empty(), |d| {
+                    d.child(heading("OUVERTS RÉCEMMENT", cx)).children(files)
+                })
             })
     }
 
@@ -600,49 +800,80 @@ impl Workspace {
             format!("{}:{}", at.line + 1, at.character + 1)
         });
         let language = tab.map(|tab| language_for(tab.document.path()));
+        let (errors, warnings) = self.diagnostic_counts();
+        let pill = |id: &'static str, cx: &App| {
+            h_flex()
+                .id(id)
+                .h(px(20.))
+                .px_2()
+                .gap_1()
+                .items_center()
+                .rounded_md()
+                .cursor_pointer()
+                .hover(|d| d.bg(cx.theme().accent))
+        };
+        let count = |glyph: &'static str, n: usize, color: Hsla, cx: &App| {
+            h_flex()
+                .gap_1()
+                .items_center()
+                .text_color(if n > 0 {
+                    color
+                } else {
+                    cx.theme().muted_foreground
+                })
+                .child(icon(glyph).xsmall())
+                .child(n.to_string())
+        };
+        let problems = match self.server_activity() {
+            Some(activity) => pill("problem-count", cx).child(activity),
+            None if self.servers.is_empty() && self.lint.is_empty() => {
+                pill("problem-count", cx).child(count("circle-check", 0, cx.theme().success, cx))
+            }
+            None => pill("problem-count", cx)
+                .child(count("circle-x", errors, cx.theme().danger, cx))
+                .child(count("triangle-alert", warnings, cx.theme().warning, cx)),
+        }
+        .tooltip(|window, cx| Tooltip::new("Problèmes (⌘6)").build(window, cx))
+        .on_click(cx.listener(|this, _, _, cx| this.toggle_panel(Panel::Problems, cx)));
         h_flex()
             .flex_shrink_0()
-            .h(px(26.))
+            .h(px(28.))
             .justify_between()
-            .px_3()
+            .px_2()
+            .gap_4()
             .bg(cx.theme().title_bar)
-            .border_t_1()
-            .border_color(cx.theme().border)
             .text_xs()
             .text_color(cx.theme().muted_foreground)
-            .child(div().min_w_0().truncate().child(self.status.clone()))
+            .child(div().min_w_0().px_1().truncate().child(self.status.clone()))
             .child(
                 h_flex()
                     .flex_shrink_0()
-                    .gap_4()
-                    .child(
-                        div()
-                            .id("problem-count")
-                            .on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.toggle_panel(Panel::Problems, cx)
-                                }),
-                            )
-                            .child(self.server_status()),
-                    )
+                    .gap_1()
+                    .child(problems)
                     .children(self.line_blame(cx).map(|blame| {
                         div()
                             .max_w(px(420.))
+                            .px_2()
                             .truncate()
                             .text_color(cx.theme().muted_foreground)
                             .child(blame)
                     }))
                     .children(position.map(|p| {
-                        div()
-                            .id("position")
+                        pill("position", cx)
                             .child(p)
                             .tooltip(|window, cx| {
                                 Tooltip::new("Aller à la ligne (⌘L)").build(window, cx)
                             })
                             .on_click(cx.listener(|this, _, window, cx| this.ask_line(window, cx)))
                     }))
-                    .children(language.map(|l| div().child(l)))
-                    .when(tab.is_some(), |d| d.child("UTF-8")),
+                    .children(language.map(|l| {
+                        pill("language", cx).child(l).tooltip(|window, cx| {
+                            Tooltip::new("Langage du fichier").build(window, cx)
+                        })
+                    }))
+                    .when(tab.is_some(), |d| {
+                        d.child(pill("encoding", cx).child("UTF-8"))
+                    }),
             )
     }
 }
