@@ -9,7 +9,7 @@ description = "Logique partagee de RSDev (config, process, logs) — sans UI"
 directories = "6.0.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
-sysinfo = "0.39.6"
+sysinfo = "0.40.5"
 ureq = { version = "3.4.2", default-features = false, features = ["rustls"] }
 uuid = { version = "1.28.0", features = ["v4", "serde"] }
 
