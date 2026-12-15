@@ -19,7 +19,6 @@ use gpui_kit::component::{
     },
     list::ListItem,
     resizable::{h_resizable, resizable_panel, v_resizable},
-    tab::{Tab, TabBar},
     tree::{TreeEvent, TreeState, tree},
     v_flex,
 };

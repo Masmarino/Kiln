@@ -451,36 +451,87 @@ impl Workspace {
     }
 
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let bar = TabBar::new("tabs")
-            .segmented()
-            .selected_index(self.active)
-            .on_click(cx.listener(|this, ix: &usize, window, cx| this.activate(*ix, window, cx)))
-            .children(self.tabs.iter().enumerate().map(|(ix, tab)| {
-                let name = tab.document.name();
-                let mark = if tab.modified { "● " } else { "" };
-                let path = tab.document.path().to_path_buf();
-                Tab::new()
-                    // Le clic droit choisit l'onglet sur lequel le menu agira.
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, _, window, cx| {
-                            this.target = Some(path.clone());
-                            this.activate(ix, window, cx);
+        let tabs = self.tabs.iter().enumerate().map(|(ix, tab)| {
+            let name = tab.document.name();
+            let path = tab.document.path().to_path_buf();
+            let active = ix == self.active;
+            let modified = tab.modified;
+            let group = SharedString::from(format!("tab-{ix}"));
+            h_flex()
+                .id(("tab", ix))
+                .group(group.clone())
+                .flex_shrink_0()
+                .h(px(36.))
+                .pl_3()
+                .pr_1()
+                .gap_2()
+                .items_center()
+                .cursor_pointer()
+                .text_sm()
+                .border_t_2()
+                .border_color(if active {
+                    cx.theme().primary
+                } else {
+                    gpui::transparent_black()
+                })
+                .when(active, |d| {
+                    d.bg(cx.theme().background)
+                        .text_color(cx.theme().foreground)
+                })
+                .when(!active, |d| {
+                    d.text_color(cx.theme().muted_foreground)
+                        .hover(|d| d.bg(cx.theme().list_hover))
+                })
+                .child(file_icon(&name, cx))
+                .child(name)
+                .child(
+                    div()
+                        .size(px(20.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            // Un point quand le fichier a changé, la croix au survol ou sur l'onglet actif.
+                            Button::new(("close-tab", ix))
+                                .icon(IconName::Close)
+                                .ghost()
+                                .xsmall()
+                                .opacity(if active { 1. } else { 0. })
+                                .group_hover(group, |d| d.opacity(1.))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.close(ix, window, cx);
+                                })),
+                        )
+                        .when(modified, |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .size(px(7.))
+                                    .rounded_full()
+                                    .bg(cx.theme().primary),
+                            )
                         }),
-                    )
-                    .prefix(div().pl_2().child(file_icon(&name, cx)))
-                    .label(format!("{mark}{name}"))
-                    .suffix(
-                        Button::new(("close-tab", ix))
-                            .icon(IconName::Close)
-                            .ghost()
-                            .xsmall()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.close(ix, window, cx);
-                            })),
-                    )
-            }));
+                )
+                .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, window, cx)))
+                // Le clic droit choisit l'onglet sur lequel le menu agira.
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, _, window, cx| {
+                        this.target = Some(path.clone());
+                        this.activate(ix, window, cx);
+                    }),
+                )
+        });
+        let bar = h_flex()
+            .id("tab-strip")
+            .w_full()
+            .h(px(36.))
+            .overflow_x_scroll()
+            .bg(cx.theme().tab_bar)
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .children(tabs);
         div().id("tab-bar").child(bar).context_menu(|menu, _, _| {
             menu.menu("Fermer", Box::new(CloseTab))
                 .menu("Fermer les autres", Box::new(CloseOtherTabs))
