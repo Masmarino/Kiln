@@ -1,0 +1,1751 @@
+//! La fenêtre : l'arbre à gauche, les onglets et l'éditeur à droite, la sortie des commandes en bas.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+};
+
+use futures::StreamExt as _;
+
+use gpui_kit::component::{
+    ActiveTheme as _, IconName, Sizable as _, TitleBar,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    input::{
+        Editor, EditorState, GoToDefinition, GutterDecorationCollection, Input, InputEvent,
+        InputState, Position,
+    },
+    list::ListItem,
+    resizable::{h_resizable, resizable_panel, v_resizable},
+    tab::{Tab, TabBar},
+    tree::{TreeEvent, TreeState, tree},
+    v_flex,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use rsdev_core::{
+    document::{Document, Error},
+    git,
+    language::language_for,
+    lsp::{self, Client, uri},
+    state::State,
+};
+use serde_json::json;
+
+use crate::{
+    commit::{CommitEvent, CommitView},
+    docker_view::{Docker, DockerEvent},
+    frame,
+    lsp::Provider,
+    palette::{Mode, Palette, PaletteEvent},
+    quality_view::{Quality, QualityEvent},
+    replace_view::{Replace, ReplaceEvent},
+    repositories_view::{Repositories, RepositoriesEvent},
+    runner::{Runner, RunnerEvent},
+    security_view::{Security, SecurityCommand, SecurityEvent},
+    services_model::ServicesEvent,
+    services_view::Services,
+    terminal::TerminalView,
+    tests_view::{Tests, TestsEvent},
+};
+
+mod bookmarks;
+mod branches;
+mod chrome;
+mod comfort;
+mod context;
+mod debugger;
+mod files;
+mod gitmore;
+mod gutter;
+mod lines;
+mod local_history;
+mod merging;
+mod navigate;
+mod operations;
+mod projects;
+mod quality;
+mod refactor;
+mod replacing;
+mod server;
+mod settings;
+mod signature;
+mod split;
+mod structure;
+mod terminals;
+mod testing;
+#[cfg(test)]
+mod tests;
+mod view;
+mod viewers;
+
+pub use projects::{ProjectTab, WorkspaceEvent};
+
+actions!(
+    rsdev,
+    [
+        ToggleCommit,
+        GoBack,
+        GoForward,
+        FindSymbol,
+        FileStructure,
+        ToggleProblems,
+        NewFile,
+        MoveFile,
+        Branches,
+        ToggleBreakpoint,
+        BreakpointCondition,
+        ToggleSidebar,
+        RunTests,
+        ToggleSecurity,
+        ToggleQuality,
+        SecurityRescan,
+        SecurityVulnerabilities,
+        SecurityUpdates,
+        SecurityReport,
+        SecuritySbom,
+        SecuritySarif,
+        SecurityHistory,
+        SecurityNotices,
+        QualityFix,
+        QualityLint,
+        QualityFormatProject,
+        QualityCheckProject,
+        QualityFixProject,
+        RunTestAtCursor,
+        ToggleServices,
+        NewWindow,
+        NextProject,
+        TreeNewFile,
+        TreeRename,
+        TreeCopyPath,
+        TreeReveal,
+        TreeDelete,
+        FindTodos,
+        ReplaceInFiles,
+        TogglePreview,
+        PreviousProject,
+        ToggleTheme,
+        SearchEverywhere,
+        RecentFiles,
+        GoToLine,
+        StartDebug,
+        Resume,
+        StepOver,
+        StepInto,
+        StepOut,
+        StopDebug,
+        SaveAll,
+        FindUsages,
+        Rename,
+        Format,
+        CodeActions,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset,
+        ToggleFormatOnSave,
+        ToggleFixOnSave,
+        ToggleLint,
+        SplitEditor,
+        FindImplementations,
+        FindCallers,
+        SendRequest,
+        GitMerge,
+        GitRebase,
+        GitClone,
+        OpenRelated,
+        ToggleComment,
+        DuplicateLine,
+        DeleteLine,
+        MoveLineUp,
+        MoveLineDown,
+        NextChange,
+        PreviousChange,
+        RevertChange,
+        ExpandSelection,
+        ShrinkSelection,
+        ToggleHints,
+        FileHistory,
+        SelectionHistory,
+        GoToType,
+        GitStashNamed,
+        GitStashApply,
+        GitStashPop,
+        GitStashDrop,
+        GitStashShow,
+        GitTagCreate,
+        GitTagDelete,
+        GitTagPush,
+        GitBranchDelete,
+        GitBranchRename,
+        GitUndoCommit,
+        GitReflog,
+        GitRestoreFile,
+        GitCompare,
+        GitCompareFile,
+        GitBisectStart,
+        GitBisectGood,
+        GitBisectBad,
+        GitBisectSkip,
+        GitBisectEnd,
+        GitForcePush,
+        GitCheckoutRemote,
+        GitOutgoing,
+        GitIncoming,
+        GitWorktreeOpen,
+        GitWorktreeAdd,
+        GitWorktreeRemove,
+        TreeIgnore,
+        GitAbortMerge,
+        GitResolveConflicts,
+        GitContinue,
+        GitStash,
+        GitUnstash,
+        LocalHistory,
+        ToggleBookmark,
+        ShowBookmarks,
+        NextProblem,
+        PreviousProblem,
+        NewScratch,
+        ToggleAutosave,
+        ShowSettings,
+        ShowParameters,
+        ShowDocker,
+        ShowPostgres,
+        CloseOtherTabs,
+        CloseAllTabs,
+        ReopenTab,
+        ChooseTask,
+        ShowRepositories,
+        FindEverywhere,
+        GitFetch,
+        GitPull,
+        GitPush
+    ]
+);
+actions!(
+    rsdev,
+    [
+        OpenFolder,
+        Save,
+        CloseTab,
+        Quit,
+        FindFile,
+        FindText,
+        RunFirst,
+        TogglePanel,
+        ToggleTerminal
+    ]
+);
+
+const CONTEXT: &str = "RSDev";
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("cmd-o", OpenFolder, Some(CONTEXT)),
+        KeyBinding::new("cmd-0", ToggleCommit, Some(CONTEXT)),
+        KeyBinding::new("cmd-k", ToggleCommit, Some(CONTEXT)),
+        KeyBinding::new("alt-cmd-s", SaveAll, Some(CONTEXT)),
+        KeyBinding::new("alt-f7", FindUsages, Some(CONTEXT)),
+        KeyBinding::new("alt-cmd-b", FindImplementations, Some(CONTEXT)),
+        KeyBinding::new("ctrl-alt-h", FindCallers, Some(CONTEXT)),
+        KeyBinding::new("shift-f6", Rename, Some(CONTEXT)),
+        KeyBinding::new("f2", NextProblem, Some(CONTEXT)),
+        KeyBinding::new("shift-f2", PreviousProblem, Some(CONTEXT)),
+        KeyBinding::new("cmd-shift-n", NewScratch, Some(CONTEXT)),
+        KeyBinding::new("alt-cmd-l", Format, Some(CONTEXT)),
+        KeyBinding::new("alt-enter", CodeActions, Some(CONTEXT)),
+        KeyBinding::new("alt-cmd-left", GoBack, Some(CONTEXT)),
+        KeyBinding::new("alt-cmd-right", GoForward, Some(CONTEXT)),
+        KeyBinding::new("alt-cmd-o", FindSymbol, Some(CONTEXT)),
+        KeyBinding::new("cmd-f12", FileStructure, Some(CONTEXT)),
+        KeyBinding::new("cmd-6", ToggleProblems, Some(CONTEXT)),
+        KeyBinding::new("cmd-n", NewFile, Some(CONTEXT)),
+        KeyBinding::new("alt-shift-f6", MoveFile, Some(CONTEXT)),
+        KeyBinding::new("cmd-shift-b", Branches, Some(CONTEXT)),
+        KeyBinding::new("cmd-9", ShowRepositories, Some(CONTEXT)),
+        KeyBinding::new("cmd-shift-k", GitPush, Some(CONTEXT)),
+        KeyBinding::new("cmd-f8", ToggleBreakpoint, Some(CONTEXT)),
+        KeyBinding::new("cmd-shift-f8", BreakpointCondition, Some(CONTEXT)),
+        KeyBinding::new("cmd-shift-d", StartDebug, Some(CONTEXT)),
+        KeyBinding::new("f9", Resume, Some(CONTEXT)),
+        KeyBinding::new("f8", StepOver, Some(CONTEXT)),
+        KeyBinding::new("f7", StepInto, Some(CONTEXT)),
+        KeyBinding::new("shift-f8", StepOut, Some(CONTEXT)),
+        KeyBinding::new("cmd-f2", StopDebug, Some(CONTEXT)),
+        KeyBinding::new("cmd-1", ToggleSidebar, Some(CONTEXT)),
+        KeyBinding::new("cmd-8", ToggleServices, Some(CONTEXT)),
+        KeyBinding::new("cmd-shift-m", TogglePreview, Some(CONTEXT)),
+        KeyBinding::new("cmd-shift-t", FindTodos, Some(CONTEXT)),
+        KeyBinding::new("cmd-shift-h", ReplaceInFiles, Some(CONTEXT)),
+        KeyBinding::new("cmd-shift-o", NewWindow, Some(CONTEXT)),
+        KeyBinding::new("cmd-alt-]", NextProject, Some(CONTEXT)),
+        KeyBinding::new("cmd-alt-[", PreviousProject, Some(CONTEXT)),
+        // Dans le terminal, ⌃R reste la recherche dans l'historique du shell.
+        KeyBinding::new("ctrl-r", RunTests, Some("RSDev && !Terminal")),
+        KeyBinding::new("ctrl-shift-r", RunTestAtCursor, Some("RSDev && !Terminal")),
+        KeyBinding::new("cmd-shift-a", SearchEverywhere, Some(CONTEXT)),
+        KeyBinding::new("cmd-e", RecentFiles, Some(CONTEXT)),
+        KeyBinding::new("cmd-l", GoToLine, Some(CONTEXT)),
+        KeyBinding::new("cmd-s", Save, Some(CONTEXT)),
+        KeyBinding::new("f3", ToggleBookmark, Some(CONTEXT)),
+        KeyBinding::new("cmd-f3", ShowBookmarks, Some(CONTEXT)),
+        KeyBinding::new("cmd-=", ZoomIn, Some(CONTEXT)),
+        KeyBinding::new("cmd-+", ZoomIn, Some(CONTEXT)),
+        KeyBinding::new("cmd--", ZoomOut, Some(CONTEXT)),
+        KeyBinding::new("cmd-\\", SplitEditor, Some(CONTEXT)),
+        KeyBinding::new("cmd-w", CloseTab, Some(CONTEXT)),
+        KeyBinding::new("cmd-q", Quit, Some(CONTEXT)),
+        KeyBinding::new("cmd-p", FindFile, Some(CONTEXT)),
+        KeyBinding::new("cmd-shift-f", FindText, Some(CONTEXT)),
+        KeyBinding::new("cmd-alt-shift-f", FindEverywhere, Some(CONTEXT)),
+        KeyBinding::new("cmd-r", RunFirst, Some(CONTEXT)),
+        KeyBinding::new("cmd-/", ToggleComment, Some(CONTEXT)),
+        KeyBinding::new("cmd-d", DuplicateLine, Some(CONTEXT)),
+        KeyBinding::new("ctrl-shift-k", DeleteLine, Some(CONTEXT)),
+        KeyBinding::new("cmd-alt-shift-up", MoveLineUp, Some(CONTEXT)),
+        KeyBinding::new("cmd-alt-shift-down", MoveLineDown, Some(CONTEXT)),
+        // L'éditeur prend ce raccourci pour remplacer dans le fichier : il reste à la recherche
+        // dans le projet, comme dans les IDE JetBrains.
+        KeyBinding::new("cmd-shift-f", FindText, Some("Input")),
+        KeyBinding::new("ctrl-alt-shift-down", NextChange, Some(CONTEXT)),
+        KeyBinding::new("ctrl-alt-shift-up", PreviousChange, Some(CONTEXT)),
+        KeyBinding::new("cmd-alt-z", RevertChange, Some(CONTEXT)),
+        KeyBinding::new("alt-up", ExpandSelection, Some("RSDev > Input")),
+        KeyBinding::new("alt-down", ShrinkSelection, Some("RSDev > Input")),
+        KeyBinding::new("cmd-b", GoToDefinition, Some("Input")),
+        KeyBinding::new("ctrl-shift-b", GoToType, Some(CONTEXT)),
+        KeyBinding::new("ctrl-cmd-up", OpenRelated, Some(CONTEXT)),
+        KeyBinding::new("cmd-shift-space", ShowParameters, Some(CONTEXT)),
+        KeyBinding::new("cmd-alt-t", ReopenTab, Some(CONTEXT)),
+        KeyBinding::new("cmd-,", ShowSettings, Some(CONTEXT)),
+        KeyBinding::new("ctrl-alt-r", ChooseTask, Some(CONTEXT)),
+        KeyBinding::new("cmd-alt-enter", SendRequest, Some(CONTEXT)),
+        KeyBinding::new("cmd-j", TogglePanel, Some(CONTEXT)),
+        KeyBinding::new("alt-f12", ToggleTerminal, Some(CONTEXT)),
+        KeyBinding::new("ctrl-`", ToggleTerminal, Some(CONTEXT)),
+    ]);
+    cx.set_menus([
+        Menu::new("Kiln").items([MenuItem::action("Quitter Kiln", Quit)]),
+        Menu::new("Fichier").items([
+            MenuItem::action("Ouvrir un dossier…", OpenFolder),
+            MenuItem::action("Ouvrir dans une nouvelle fenêtre…", NewWindow),
+            MenuItem::action("Nouveau fichier…", NewFile),
+            MenuItem::action("Renommer le fichier…", MoveFile),
+            MenuItem::action("Enregistrer", Save),
+            MenuItem::action("Historique local…", LocalHistory),
+            MenuItem::action("Nouveau brouillon…", NewScratch),
+            MenuItem::action("Réglages…", ShowSettings),
+            MenuItem::action("Fermer l'onglet", CloseTab),
+        ]),
+        Menu::new("Naviguer").items([
+            MenuItem::action("Chercher partout…", SearchEverywhere),
+            MenuItem::action("Fichiers récents…", RecentFiles),
+            MenuItem::action("Aller à la ligne…", GoToLine),
+            MenuItem::action("Aller au fichier…", FindFile),
+            MenuItem::action("Chercher dans le projet…", FindText),
+            MenuItem::action("Chercher dans tous les projets…", FindEverywhere),
+            MenuItem::action("Remplacer dans le projet…", ReplaceInFiles),
+            MenuItem::action("Aller au symbole…", FindSymbol),
+            MenuItem::action("Structure du fichier…", FileStructure),
+            MenuItem::action("Problèmes", ToggleProblems),
+            MenuItem::action("Retour", GoBack),
+            MenuItem::action("Avancer", GoForward),
+        ]),
+        Menu::new("Code").items([
+            MenuItem::action("Actions rapides", CodeActions),
+            MenuItem::action("Renommer…", Rename),
+            MenuItem::action("Trouver les usages", FindUsages),
+            MenuItem::action("Implémentations", FindImplementations),
+            MenuItem::action("Aller au type", GoToType),
+            MenuItem::action("Qui appelle cette fonction", FindCallers),
+            MenuItem::action("Élargir la sélection", ExpandSelection),
+            MenuItem::action("Rétrécir la sélection", ShrinkSelection),
+            MenuItem::action("Reformater", Format),
+            MenuItem::action("Tout enregistrer", SaveAll),
+        ]),
+        Menu::new("Git").items([
+            MenuItem::action("Commit et historique…", ToggleCommit),
+            MenuItem::action("Modification suivante", NextChange),
+            MenuItem::action("Modification précédente", PreviousChange),
+            MenuItem::action("Annuler la modification", RevertChange),
+            MenuItem::action("Historique du fichier", FileHistory),
+            MenuItem::action("Historique de la sélection", SelectionHistory),
+            MenuItem::action("Branches…", Branches),
+            MenuItem::action("Dépôts des projets ouverts", ShowRepositories),
+            MenuItem::action("Conteneurs Docker", ShowDocker),
+            MenuItem::action(
+                "Base de données (PostgreSQL, MySQL, SQL Server)…",
+                ShowPostgres,
+            ),
+            MenuItem::action("Récupérer (fetch)", GitFetch),
+            MenuItem::action("Mettre à jour (pull)", GitPull),
+            MenuItem::action("Envoyer (push)", GitPush),
+            MenuItem::action("Cloner un dépôt…", GitClone),
+            MenuItem::action("Fusionner une branche…", GitMerge),
+            MenuItem::action("Rejouer sur une branche (rebase)…", GitRebase),
+            MenuItem::action("Résoudre les conflits…", GitResolveConflicts),
+            MenuItem::action("Terminer la fusion ou le rebase", GitContinue),
+            MenuItem::action("Abandonner la fusion ou le rebase", GitAbortMerge),
+            MenuItem::action("Mettre de côté (stash)", GitStash),
+            MenuItem::action("Mettre de côté sous un nom…", GitStashNamed),
+            MenuItem::action("Reprendre une mise de côté…", GitStashApply),
+            MenuItem::action("Voir une mise de côté…", GitStashShow),
+            MenuItem::action("Supprimer une mise de côté…", GitStashDrop),
+            MenuItem::action("Défaire le dernier commit", GitUndoCommit),
+            MenuItem::action("Retrouver un état passé (reflog)…", GitReflog),
+            MenuItem::action("Restaurer ce fichier depuis un commit…", GitRestoreFile),
+            MenuItem::action("Comparer avec une branche…", GitCompare),
+            MenuItem::action("Comparer ce fichier avec une branche…", GitCompareFile),
+            MenuItem::action("Poser une étiquette…", GitTagCreate),
+            MenuItem::action("Supprimer une étiquette…", GitTagDelete),
+            MenuItem::action("Envoyer des étiquettes…", GitTagPush),
+            MenuItem::action("Supprimer une branche…", GitBranchDelete),
+            MenuItem::action("Renommer une branche…", GitBranchRename),
+            MenuItem::action("Envoyer en forçant (avec protection)…", GitForcePush),
+            MenuItem::action("Récupérer une branche distante…", GitCheckoutRemote),
+            MenuItem::action("Commits à envoyer", GitOutgoing),
+            MenuItem::action("Commits à recevoir", GitIncoming),
+            MenuItem::action("Ouvrir un arbre de travail…", GitWorktreeOpen),
+            MenuItem::action("Nouvel arbre de travail…", GitWorktreeAdd),
+            MenuItem::action("Retirer un arbre de travail…", GitWorktreeRemove),
+            MenuItem::action("Chercher un défaut (bisect)…", GitBisectStart),
+            MenuItem::action("Bisect : ce commit est bon", GitBisectGood),
+            MenuItem::action("Bisect : ce commit est mauvais", GitBisectBad),
+            MenuItem::action("Bisect : passer ce commit", GitBisectSkip),
+            MenuItem::action("Bisect : terminer", GitBisectEnd),
+            MenuItem::action("Reprendre (stash pop)", GitUnstash),
+        ]),
+        Menu::new("Exécuter").items([
+            MenuItem::action("Lancer", RunFirst),
+            MenuItem::action("Choisir la commande…", ChooseTask),
+            MenuItem::action("Sécurité", ToggleSecurity),
+            MenuItem::action("Qualité", ToggleQuality),
+            MenuItem::action("Qualité : corriger le fichier", QualityFix),
+            MenuItem::action("Qualité : formater le projet", QualityFormatProject),
+            MenuItem::action("Qualité : analyser le projet", QualityCheckProject),
+            MenuItem::action("Sécurité : exporter le SBOM", SecuritySbom),
+            MenuItem::action("Sécurité : exporter en SARIF", SecuritySarif),
+            MenuItem::action("Sécurité : licences tierces", SecurityNotices),
+            MenuItem::action("Envoyer la requête HTTP", SendRequest),
+            MenuItem::action("Déboguer", StartDebug),
+            MenuItem::action("Point d'arrêt", ToggleBreakpoint),
+            MenuItem::action("Condition du point d'arrêt…", BreakpointCondition),
+            MenuItem::action("Continuer", Resume),
+            MenuItem::action("Pas", StepOver),
+            MenuItem::action("Entrer", StepInto),
+            MenuItem::action("Sortir", StepOut),
+            MenuItem::action("Arrêter le débogage", StopDebug),
+            MenuItem::action("Afficher la sortie", TogglePanel),
+            MenuItem::action("Terminal", ToggleTerminal),
+        ]),
+    ]);
+}
+
+struct OpenTab {
+    document: Document,
+    editor: Entity<EditorState>,
+    modified: bool,
+    /// Le dernier texte vu, pour savoir quelles lignes ont bougé.
+    text: SharedString,
+    /// Les marques Git de la marge.
+    changes: GutterDecorationCollection,
+    _changes: Subscription,
+    _cursor: Subscription,
+}
+
+/// Une action destructrice demandée une première fois : la répéter la confirme.
+#[derive(Clone, PartialEq)]
+enum Pending {
+    Overwrite(PathBuf),
+    Close(PathBuf),
+    Quit,
+}
+
+/// Le serveur de langage Rust du projet ouvert.
+struct Server {
+    spec: &'static lsp::Spec,
+    client: Arc<Client>,
+    ready: bool,
+    /// L'unité des colonnes, connue après la poignée de main.
+    encoding: lsp::Encoding,
+    version: i32,
+    diagnostics: HashMap<PathBuf, Vec<lsp_types::Diagnostic>>,
+    activity: Option<String>,
+    _events: Task<()>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Panel {
+    Docker,
+    Repositories,
+    Replace,
+    Services,
+    Tests,
+    Security,
+    Quality,
+    Output,
+    Terminal,
+    Problems,
+    Debug,
+}
+
+pub struct Workspace {
+    root: Option<PathBuf>,
+    tree: Entity<TreeState>,
+    expanded: HashSet<SharedString>,
+    git: Rc<git::Status>,
+    git_refresh: Task<()>,
+    /// Qui a écrit les lignes des fichiers ouverts, pour la barre d'état.
+    blame: HashMap<PathBuf, Vec<String>>,
+    /// Le contenu validé des fichiers ouverts, pour marquer ce qui a changé.
+    committed: HashMap<PathBuf, String>,
+    blaming: Task<()>,
+    tabs: Vec<OpenTab>,
+    active: usize,
+    split: Option<split::Split>,
+    status: SharedString,
+    pending: Option<Pending>,
+    focus: FocusHandle,
+    history: navigate::History,
+    /// Le panneau Projet est visible.
+    sidebar: bool,
+    state: State,
+    /// Où écrire `state` ; absent dans les tests.
+    store: Option<PathBuf>,
+    /// Les fichiers consultés, le dernier en premier.
+    recent_files: Vec<PathBuf>,
+    /// Les lignes marquées (à partir de 0), gardées d'une session à l'autre.
+    breakpoints: BTreeMap<PathBuf, BTreeSet<u32>>,
+    debugger: debugger::Debugger,
+    conditions: BTreeMap<PathBuf, BTreeMap<u32, String>>,
+    bookmarks: BTreeMap<PathBuf, BTreeSet<u32>>,
+    viewer: Option<viewers::Viewer>,
+    /// Les expressions suivies pendant le débogage.
+    watches: Vec<String>,
+    watch: Entity<InputState>,
+    symbols: Task<()>,
+    git_choice: Option<gitmore::GitChoice>,
+    git_ask: Option<gitmore::GitAsk>,
+    /// Les symboles des fichiers, pour situer le curseur.
+    outlines: HashMap<PathBuf, Vec<lsp_types::DocumentSymbol>>,
+    outlining: Task<()>,
+    selections: structure::Selections,
+    commit: Option<(Entity<CommitView>, Subscription)>,
+    conflicts: Option<(Entity<crate::conflicts::ConflictView>, Subscription)>,
+    /// Fusion, rebase… ouverts et à terminer.
+    operation: Option<rsdev_core::merge::Operation>,
+    /// La branche visée par la fusion ou le rebase en préparation.
+    merge_target: Option<String>,
+    palette: Option<(Entity<Palette>, Subscription)>,
+    runner: Entity<Runner>,
+    /// La dernière commande choisie : ⌘R la relance.
+    last_task: Option<rsdev_core::task::Task>,
+    /// Les fichiers fermés, le dernier à la fin.
+    closed: Vec<PathBuf>,
+    /// Le commit sur lequel créer la branche qu'on nomme.
+    branch_from: Option<String>,
+    /// Le dossier en cours de clonage, à ouvrir une fois prêt.
+    cloning: Option<PathBuf>,
+    signature: Option<rsdev_core::lsp::signature::Signature>,
+    asking_signature: Option<gpui_kit::Task<()>>,
+    tests: Entity<Tests>,
+    security: Entity<Security>,
+    quality_view: Entity<Quality>,
+    /// Les problèmes du linter du projet (ESLint, Ruff), par fichier.
+    lint: HashMap<PathBuf, Vec<lsp_types::Diagnostic>>,
+    /// Les outils déjà signalés comme introuvables : on ne le répète pas à chaque enregistrement.
+    quality_warned: HashSet<String>,
+    /// L'empreinte du texte que le linter a déjà analysé, par fichier : un texte inchangé n'est pas relancé.
+    lint_hash: HashMap<PathBuf, u64>,
+    /// Les fichiers dont l'analyse est en cours, et ceux qui ont changé pendant ce temps (à relancer ensuite).
+    lint_running: HashSet<PathBuf>,
+    lint_dirty: HashSet<PathBuf>,
+    /// L'attente après la dernière frappe, avant d'analyser.
+    lint_timer: Option<gpui_kit::Task<()>>,
+    replace: Entity<Replace>,
+    repositories: Entity<Repositories>,
+    docker: Entity<Docker>,
+    services: Entity<Services>,
+    /// Les onglets de projet de la fenêtre, et le rang de celui-ci.
+    projects: (Vec<ProjectTab>, usize),
+    /// Ce que vise le menu contextuel de l'arbre.
+    target: Option<PathBuf>,
+    /// Le fichier ou dossier en cours de renommage depuis l'arbre.
+    moving: Option<PathBuf>,
+    /// L'aperçu des fichiers Markdown est affiché.
+    preview: bool,
+    panel: Option<Panel>,
+    terminals: Vec<Entity<TerminalView>>,
+    active_terminal: usize,
+    /// Un serveur par langage rencontré, par nom.
+    servers: HashMap<&'static str, Server>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Workspace {
+    pub fn new(root: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let tree = cx.new(|cx| TreeState::new(cx));
+        let runner = cx.new(|_| Runner::default());
+        let tests = cx.new(|_| Tests::default());
+        let security = cx.new(|_| Security::default());
+        let quality_view = cx.new(|_| Quality::default());
+        let replace = cx.new(|cx| Replace::new(window, cx));
+        let repositories = cx.new(|_| Repositories::default());
+        let docker = cx.new(|_| Docker::default());
+        let services = cx.new(|cx| Services::new(window, cx));
+        let watch = cx.new(|cx| InputState::new(window, cx).placeholder("Suivre une expression…"));
+        let subscriptions = vec![
+            cx.subscribe_in(&docker, window, |this, _, event, _, cx| match event {
+                DockerEvent::Logs(task) => this.run_task(task.clone(), cx),
+            }),
+            cx.subscribe_in(
+                &repositories,
+                window,
+                |this, _, event, window, cx| match event {
+                    RepositoriesEvent::Open(path) => this.open_repository(path.clone(), cx),
+                    RepositoriesEvent::Synced => this.refresh_from_disk(window, cx),
+                },
+            ),
+            cx.subscribe_in(&watch, window, |this, _, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.add_watch(window, cx);
+                }
+            }),
+            cx.subscribe_in(&replace, window, |this, _, event, window, cx| match event {
+                ReplaceEvent::Open(path, at) => this.open_at(path.clone(), Some(*at), window, cx),
+                ReplaceEvent::Apply(files) => this.replace_in(files, window, cx),
+            }),
+            cx.subscribe(&services, |this, _, event, cx| match event {
+                ServicesEvent::Report(message) => this.report(message.clone(), cx),
+            }),
+            cx.subscribe_in(&tests, window, |this, _, event, window, cx| match event {
+                TestsEvent::Open(path, at) => this.open_at(path.clone(), Some(*at), window, cx),
+                TestsEvent::Find(name) => this.find_test(name, window, cx),
+                TestsEvent::Run(filter) => this.run_tests(filter.clone(), cx),
+                TestsEvent::Finished => this.refresh_from_disk(window, cx),
+            }),
+            cx.subscribe_in(
+                &security,
+                window,
+                |this, _, event, window, cx| match event {
+                    SecurityEvent::Open(path, at) => {
+                        this.open_at(path.clone(), Some(*at), window, cx)
+                    }
+                    SecurityEvent::Run(task) => this.run_task(task.clone(), cx),
+                    SecurityEvent::Notice(message) => this.report(message.clone(), cx),
+                    SecurityEvent::Changed => this.refresh_security_marks(cx),
+                },
+            ),
+            cx.subscribe_in(
+                &quality_view,
+                window,
+                |this, _, event, window, cx| match event {
+                    QualityEvent::Open(path, at) => {
+                        this.open_at(path.clone(), Some(*at), window, cx)
+                    }
+                    QualityEvent::Run(task) => this.run_task(task.clone(), cx),
+                    QualityEvent::Notice(message) => this.report(message.clone(), cx),
+                },
+            ),
+            cx.subscribe_in(&runner, window, |this, _, event, window, cx| match event {
+                RunnerEvent::Open(path, at) => this.open_at(path.clone(), Some(*at), window, cx),
+                RunnerEvent::Run(task) => this.run_chosen(task.clone(), cx),
+                RunnerEvent::Finished => {
+                    this.refresh_from_disk(window, cx);
+                    this.open_clone(cx);
+                }
+                RunnerEvent::Close => {
+                    this.panel = None;
+                    cx.notify();
+                }
+            }),
+            cx.subscribe(&tree, |this, _, event, cx| this.on_tree_event(event, cx)),
+            // Au retour dans la fenêtre, le disque a pu changer (terminal, git, autre éditeur).
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.refresh_from_disk(window, cx);
+                } else {
+                    this.autosave(cx);
+                }
+            }),
+        ];
+
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+
+        let mut this = Self {
+            root: None,
+            tree,
+            expanded: HashSet::new(),
+            git: Rc::default(),
+            git_refresh: Task::ready(()),
+            blame: HashMap::new(),
+            committed: HashMap::new(),
+            blaming: Task::ready(()),
+            tabs: Vec::new(),
+            active: 0,
+            split: None,
+            status: "⌘O ouvre un dossier".into(),
+            pending: None,
+            focus,
+            history: Default::default(),
+            sidebar: true,
+            state: State::default(),
+            store: None,
+            recent_files: Vec::new(),
+            breakpoints: BTreeMap::new(),
+            debugger: Default::default(),
+            conditions: BTreeMap::new(),
+            bookmarks: BTreeMap::new(),
+            viewer: None,
+            watches: Vec::new(),
+            watch,
+            symbols: Task::ready(()),
+            git_choice: None,
+            git_ask: None,
+            outlines: HashMap::new(),
+            outlining: Task::ready(()),
+            selections: Default::default(),
+            commit: None,
+            conflicts: None,
+            operation: None,
+            merge_target: None,
+            palette: None,
+            runner,
+            last_task: None,
+            closed: Vec::new(),
+            branch_from: None,
+            cloning: None,
+            signature: None,
+            asking_signature: None,
+            tests,
+            security,
+            quality_view,
+            lint: HashMap::new(),
+            quality_warned: HashSet::new(),
+            lint_hash: HashMap::new(),
+            lint_running: HashSet::new(),
+            lint_dirty: HashSet::new(),
+            lint_timer: None,
+            replace,
+            repositories,
+            docker,
+            services,
+            projects: (Vec::new(), 0),
+            target: None,
+            moving: None,
+            preview: false,
+            panel: None,
+            terminals: Vec::new(),
+            active_terminal: 0,
+            servers: HashMap::new(),
+            _subscriptions: subscriptions,
+        };
+        if let Some(root) = root {
+            this.set_root(root, cx);
+        }
+        this
+    }
+
+    fn set_root(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        let root = match root.canonicalize() {
+            Ok(path) if path.is_dir() => path,
+            _ => return self.report(format!("{} n'est pas un dossier", root.display()), cx),
+        };
+        if self.tabs.iter().any(|t| t.modified) {
+            return self.report(
+                "Enregistrez ou fermez les fichiers modifiés avant de changer de dossier",
+                cx,
+            );
+        }
+        self.persist(cx);
+        self.recent_files.clear();
+        self.tabs.clear();
+        self.split = None;
+        self.history = Default::default();
+        self.commit = None;
+        self.active = 0;
+        self.status = root.display().to_string().into();
+        self.git = Rc::default();
+        self.blame.clear();
+        self.committed.clear();
+        self.servers.clear();
+        self.breakpoints.clear();
+        self.conditions.clear();
+        self.bookmarks.clear();
+        self.viewer = None;
+        self.watches.clear();
+        self.debugger = Default::default();
+        self.terminals.clear();
+        self.active_terminal = 0;
+        self.panel = None;
+        self.runner
+            .update(cx, |runner, cx| runner.set_project(root.clone(), cx));
+        self.services
+            .update(cx, |services, _| services.set_project(root.clone()));
+        self.tests
+            .update(cx, |tests, _| tests.set_project(root.clone()));
+        self.security.update(cx, |security, cx| {
+            security.set_project(root.clone());
+            security.open(cx);
+        });
+        self.quality_view.update(cx, |quality, cx| {
+            quality.set_project(root.clone());
+            quality.open(cx);
+        });
+        self.replace
+            .update(cx, |view, _| view.set_project(root.clone()));
+        self.root = Some(root);
+        cx.emit(WorkspaceEvent::Renamed);
+        self.expanded.clear();
+        self.refresh_tree(cx);
+        self.refresh_git(cx);
+    }
+
+    fn refresh_tree(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = &self.root else { return };
+        let items = crate::tree::items(root, &self.expanded);
+        self.tree.update(cx, |tree, cx| {
+            let selected = tree.selected_item().cloned();
+            tree.set_items(items, cx);
+            tree.set_selected_item(selected.as_ref(), cx);
+        });
+    }
+
+    fn toggle_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.commit.take().is_some() {
+            return self.focus_editor(window, cx);
+        }
+        let Some(root) = self.root.clone() else {
+            return self.report("Ouvrez d'abord un dossier (⌘O)", cx);
+        };
+        // Les différences doivent montrer le code affiché.
+        if !self.save_all(cx) {
+            return;
+        }
+        let view = cx.new(|cx| CommitView::new(root, window, cx));
+        let subscription =
+            cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
+                CommitEvent::Committed(summary) => {
+                    this.refresh_git(cx);
+                    this.report(summary.clone(), cx);
+                }
+                CommitEvent::Applied(summary) => {
+                    this.refresh_from_disk(window, cx);
+                    this.refresh_git(cx);
+                    this.report(summary.clone(), cx);
+                }
+                CommitEvent::Rewrite(hash, op) => this.rewrite_commit(hash, op.clone(), window, cx),
+                CommitEvent::Reword(hash) => this.reword_commit(hash, window, cx),
+                CommitEvent::TagAt(hash) => this.tag_commit(hash, window, cx),
+                CommitEvent::DropBranch(branch) => this.drop_branch(branch.clone(), window, cx),
+                CommitEvent::ResetTo(hash, mode) => this.reset_to(hash, *mode, window, cx),
+                CommitEvent::Push => this.sync(git::Remote::Push, cx),
+                CommitEvent::Conflicts => {
+                    this.refresh_from_disk(window, cx);
+                    this.show_conflicts(window, cx);
+                }
+                CommitEvent::Interactive(hash) => this.start_interactive(hash, cx),
+                CommitEvent::ApplyPlan(first, steps) => {
+                    this.apply_plan(first, steps.clone(), window, cx)
+                }
+                CommitEvent::BranchFrom(hash) => {
+                    this.branch_from = Some(hash.clone());
+                    this.show_palette(Palette::path, (Mode::BranchAt, String::new()), window, cx);
+                }
+                CommitEvent::Restored => {
+                    this.refresh_from_disk(window, cx);
+                    this.report("Changements abandonnés", cx);
+                }
+                CommitEvent::Failed(error) => this.report(format!("Git : {error}"), cx),
+                CommitEvent::Close => {
+                    this.commit = None;
+                    this.focus_editor(window, cx);
+                }
+            });
+        self.commit = Some((view, subscription));
+        cx.notify();
+    }
+
+    fn focus_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.is_empty() {
+            self.focus.focus(window, cx);
+            cx.notify();
+        } else {
+            self.activate(self.active, window, cx);
+        }
+    }
+
+    fn refresh_git(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let status = cx.background_spawn(async move {
+            (git::status(&root), rsdev_core::merge::operation(&root))
+        });
+        // Remplacer la tâche abandonne la lecture précédente.
+        self.git_refresh = cx.spawn(async move |this, cx| {
+            let (status, operation) = status.await;
+            let status = status.unwrap_or_default();
+            this.update(cx, |this, cx| {
+                this.git = Rc::new(status);
+                this.operation = operation;
+                cx.notify();
+            })
+            .ok();
+        });
+    }
+
+    /// Relit l'arbre, Git et les onglets sans modification.
+    pub(super) fn sync(&mut self, kind: git::Remote, cx: &mut Context<Self>) {
+        if self.git.branch.is_empty() {
+            return self.report("Ce dossier n'est pas un dépôt Git", cx);
+        }
+        self.run_task(git::remote(kind, self.git.upstream), cx);
+    }
+
+    fn load_blame(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let now = std::time::UNIX_EPOCH
+            .elapsed()
+            .map_or(0, |since| since.as_secs() as i64);
+        let file = path.clone();
+        let blame = cx.background_spawn(async move {
+            (
+                git::blame(&file, now),
+                rsdev_core::changes::committed(&file),
+            )
+        });
+        self.blaming = cx.spawn(async move |this, cx| {
+            let (blame, committed) = blame.await;
+            this.update(cx, |this, cx| {
+                match committed {
+                    Some(text) => this.committed.insert(path.clone(), text),
+                    None => this.committed.remove(&path),
+                };
+                this.mark_changes(&path, cx);
+                this.blame.insert(path, blame);
+                cx.notify();
+            })
+            .ok();
+        });
+    }
+
+    /// L'auteur de la ligne du curseur, tant que le fichier est tel qu'enregistré.
+    fn line_blame(&self, cx: &App) -> Option<String> {
+        let tab = self.tabs.get(self.active).filter(|t| !t.modified)?;
+        let line = tab.editor.read(cx).cursor_position().line as usize;
+        self.blame.get(tab.document.path())?.get(line).cloned()
+    }
+
+    fn refresh_from_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_tree(cx);
+        self.refresh_git(cx);
+        let mut reloaded = Vec::new();
+        for tab in self.tabs.iter_mut().filter(|t| !t.modified) {
+            if tab.document.reload().unwrap_or(false) {
+                let text = tab.document.saved_text().to_owned();
+                tab.editor
+                    .update(cx, |editor, cx| editor.set_value(text.clone(), window, cx));
+                reloaded.push((tab.document.path().to_path_buf(), text));
+            }
+        }
+        for (path, text) in reloaded {
+            if let Some(ix) = self.tabs.iter().position(|t| t.document.path() == path) {
+                self.follow_lines(ix, text.clone().into(), cx);
+            }
+            self.sync_changed(&path, &text);
+        }
+        if let Some(tab) = self.tabs.get(self.active) {
+            self.load_blame(tab.document.path().to_path_buf(), cx);
+        }
+        if let Some((view, _)) = &self.commit {
+            view.update(cx, |view, cx| view.refresh(cx));
+        }
+        cx.notify();
+    }
+
+    fn on_tree_event(&mut self, event: &TreeEvent, cx: &mut Context<Self>) {
+        match event {
+            TreeEvent::Expanded(id) => self.expanded.insert(id.clone()),
+            TreeEvent::Collapsed(id) => self.expanded.remove(id),
+        };
+        self.refresh_tree(cx);
+    }
+
+    fn report(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.status = message.into();
+        cx.notify();
+    }
+
+    pub(crate) fn open_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit = None;
+        self.pending = None;
+        if self.open_viewer(&path, window, cx) {
+            return;
+        }
+        if let Some(ix) = self.tabs.iter().position(|t| t.document.path() == path) {
+            return self.activate(ix, window, cx);
+        }
+        let document = match Document::open(&path) {
+            Ok(document) => document,
+            Err(error) => return self.report(format!("{} : {error}", path.display()), cx),
+        };
+        let editor = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .language(language_for(document.path()))
+                .line_number(true)
+                .searchable(true)
+                .folding(true)
+                .indent_guides(true)
+                .default_value(document.saved_text().to_owned())
+        });
+        let changes = cx.subscribe_in(
+            &editor,
+            window,
+            |this, editor, event, window, cx| match event {
+                InputEvent::Change => this.on_edit(editor, cx),
+                InputEvent::Focus => this.focus_pane(editor, window, cx),
+                _ => {}
+            },
+        );
+        self.wire_definitions(&editor, window, cx);
+        // La barre d'état suit le curseur.
+        let cursor = cx.observe(&editor, |_, _, cx| cx.notify());
+        let editor_text = editor.read(cx).value();
+        let marks = editor.update(cx, |editor, cx| {
+            editor.create_gutter_decorations_collection(Vec::new(), cx)
+        });
+        self.tabs.push(OpenTab {
+            document,
+            editor,
+            modified: false,
+            text: editor_text,
+            changes: marks,
+            _changes: changes,
+            _cursor: cursor,
+        });
+        self.start_server(self.tabs.len() - 1, cx);
+        self.sync_open(self.tabs.len() - 1, cx);
+        self.apply_diagnostics(self.tabs.len() - 1, cx);
+        self.activate(self.tabs.len() - 1, window, cx);
+    }
+
+    fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.forget_signature();
+        let Some(path) = self.tabs.get(ix).map(|t| t.document.path().to_path_buf()) else {
+            return;
+        };
+        self.keep_panes(&path);
+        self.viewer = None;
+        let tab = &self.tabs[ix];
+        self.active = ix;
+        self.status = tab.document.path().display().to_string().into();
+        tab.editor.update(cx, |editor, cx| editor.focus(window, cx));
+        self.recent_files.retain(|p| p != &path);
+        self.recent_files.insert(0, path.clone());
+        self.load_blame(path.clone(), cx);
+        self.lint_file(path.clone(), cx);
+        self.load_outline(path, cx);
+        self.persist(cx);
+        cx.notify();
+    }
+
+    fn on_edit(&mut self, editor: &Entity<EditorState>, cx: &mut Context<Self>) {
+        self.pending = None;
+        if let Some(ix) = self.tabs.iter().position(|t| &t.editor == editor) {
+            let text = editor.read(cx).value();
+            self.follow_lines(ix, text, cx);
+            let path = self.tabs[ix].document.path().to_path_buf();
+            self.mark_changes(&path, cx);
+        }
+        if let Some(tab) = self.tabs.iter_mut().find(|t| &t.editor == editor) {
+            let text = editor.read(cx).value();
+            tab.modified = tab.document.is_modified(&text);
+            let path = tab.document.path().to_path_buf();
+            self.sync_changed(&path, &text);
+            self.schedule_lint(path.clone(), cx);
+            self.load_outline(path, cx);
+            self.follow_signature(editor, cx);
+            cx.notify();
+        }
+    }
+
+    fn save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return;
+        };
+        let path = tab.document.path().to_path_buf();
+        let force = self.pending == Some(Pending::Overwrite(path.clone()));
+        let text = tab.editor.read(cx).value();
+        self.pending = None;
+        let before = tab.document.saved_text().to_owned();
+        match tab.document.save(&text, force) {
+            Ok(()) => {
+                tab.modified = false;
+                self.keep_version(&path, &before, cx);
+                self.keep_version(&path, &text, cx);
+                self.sync_saved(&path);
+                self.security.update(cx, |security, cx| security.rescan(cx));
+                self.refresh_git(cx);
+                self.load_blame(path.clone(), cx);
+                self.report(format!("{} enregistré", path.display()), cx);
+                self.format_saved(path, window, cx);
+            }
+            Err(Error::Conflict) => {
+                self.pending = Some(Pending::Overwrite(path));
+                self.report(
+                    "Le fichier a changé sur le disque : ⌘S de nouveau pour l'écraser",
+                    cx,
+                );
+            }
+            Err(error) => self.report(format!("Échec de l'enregistrement : {error}"), cx),
+        }
+    }
+
+    fn close_active(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
+        // ⌘W ferme d'abord ce qui est devant.
+        if self.viewer.take().is_some() {
+            self.focus_editor(window, cx);
+            return cx.notify();
+        }
+        self.close(self.active, window, cx);
+    }
+
+    pub(crate) fn close(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(ix) else { return };
+        let path = tab.document.path().to_path_buf();
+        if tab.modified && self.pending != Some(Pending::Close(path.clone())) {
+            self.activate(ix, window, cx);
+            self.pending = Some(Pending::Close(path));
+            return self.report(
+                "Non enregistré : fermez de nouveau pour abandonner les modifications",
+                cx,
+            );
+        }
+        self.pending = None;
+        // Les changements abandonnés ne doivent pas laisser les marques déplacées.
+        if self.tabs[ix].modified {
+            let saved = self.tabs[ix].document.saved_text().to_owned();
+            self.follow_lines(ix, saved.into(), cx);
+        }
+        self.tabs.remove(ix);
+        self.remember_closed(path.clone());
+        self.forget_pane(&path);
+        if let Some(server) = self.server_for(&path).filter(|s| s.ready) {
+            server.client.notify(
+                "textDocument/didClose",
+                json!({"textDocument": {"uri": uri::from_path(&path)}}),
+            );
+        }
+        if ix < self.active {
+            self.active -= 1;
+        }
+        if self.tabs.is_empty() {
+            self.active = 0;
+            self.focus.focus(window, cx);
+            cx.notify();
+        } else {
+            self.activate(self.active.min(self.tabs.len() - 1), window, cx);
+        }
+    }
+
+    /// Vrai s'il est possible de quitter : rien à perdre, ou demande répétée.
+    pub(crate) fn confirm_quit(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.pending == Some(Pending::Quit) || !self.tabs.iter().any(|t| t.modified) {
+            return true;
+        }
+        self.pending = Some(Pending::Quit);
+        self.report(
+            "Des fichiers ne sont pas enregistrés : quittez de nouveau pour les abandonner",
+            cx,
+        );
+        false
+    }
+
+    /// Quitter ferme toutes les fenêtres : aucune ne doit avoir de fichier à perdre.
+    fn quit(&mut self, _: &Quit, _: &mut Window, cx: &mut Context<Self>) {
+        let mut ready = self.confirm_quit(cx);
+        let this = cx.entity().entity_id();
+        for other in frame::workspaces(cx) {
+            if other.entity_id() != this {
+                ready &= other.update(cx, |other, cx| other.confirm_quit(cx));
+            }
+        }
+        if ready {
+            cx.quit();
+        }
+    }
+
+    /// Ouvre un fichier et place le curseur (ligne et colonne à partir de 0).
+    pub(crate) fn open_at(
+        &mut self,
+        path: PathBuf,
+        at: Option<(u32, u32)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.remember(cx);
+        self.move_to(path, at, window, cx);
+    }
+
+    fn move_to(
+        &mut self,
+        path: PathBuf,
+        at: Option<(u32, u32)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_file(path.clone(), window, cx);
+        if let Some((line, column)) = at
+            && let Some(tab) = self.tabs.iter().find(|t| t.document.path() == path)
+        {
+            tab.editor.update(cx, |editor, cx| {
+                editor.set_cursor_position(Position::new(line, column), window, cx);
+            });
+        }
+    }
+
+    pub(crate) fn root(&self) -> Option<&Path> {
+        self.root.as_deref()
+    }
+
+    pub(crate) fn active_editor(&self) -> Option<Entity<EditorState>> {
+        self.tabs.get(self.active).map(|t| t.editor.clone())
+    }
+
+    // — Palette —
+
+    pub(crate) fn open_palette(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return self.report("Ouvrez d'abord un dossier (⌘O)", cx);
+        };
+        self.show_palette(
+            move |(mode, root), window, cx| Palette::new(mode, root, window, cx),
+            (mode, root),
+            window,
+            cx,
+        );
+    }
+
+    fn show_palette<T>(
+        &mut self,
+        build: impl FnOnce(T, &mut Window, &mut Context<Palette>) -> Palette,
+        input: T,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let palette = cx.new(|cx| build(input, window, cx));
+        let subscription = cx.subscribe_in(&palette, window, |this, _, event, window, cx| {
+            if let PaletteEvent::Query(query) = event {
+                return this.query_symbols(query, cx);
+            }
+            this.palette = None;
+            match event {
+                PaletteEvent::Open(path, at) => this.open_at(path.clone(), *at, window, cx),
+                PaletteEvent::Rename(name) => {
+                    if !this.tabs.is_empty() {
+                        this.activate(this.active, window, cx);
+                    }
+                    this.rename_to(name.clone(), window, cx);
+                }
+                PaletteEvent::Query(_) => {}
+                PaletteEvent::Command(ix) => this.run_command(*ix, window, cx),
+                PaletteEvent::Line(text) => {
+                    this.focus_editor(window, cx);
+                    this.go_to_line(text, window, cx);
+                }
+                PaletteEvent::Branch(name, create) => {
+                    if !this.tabs.is_empty() {
+                        this.activate(this.active, window, cx);
+                    } else {
+                        this.focus.focus(window, cx);
+                    }
+                    this.switch_branch(name, *create, window, cx);
+                }
+                PaletteEvent::Rebase(branch) => {
+                    this.focus_editor(window, cx);
+                    this.rebase_onto(branch, window, cx);
+                }
+                PaletteEvent::Connect(url) => this.connect_postgres(url.clone(), window, cx),
+                PaletteEvent::Run(label) => {
+                    this.focus_editor(window, cx);
+                    this.run_named(Some(label), cx);
+                }
+                PaletteEvent::Chosen(key) => {
+                    this.focus_editor(window, cx);
+                    this.chosen(key, window, cx);
+                }
+                PaletteEvent::Version(version) => {
+                    this.focus_editor(window, cx);
+                    this.load_version(version, window, cx);
+                }
+                PaletteEvent::Merge(branch) => {
+                    this.focus_editor(window, cx);
+                    this.merge_branch(branch, window, cx);
+                }
+                PaletteEvent::Path(mode, name) => {
+                    if !this.tabs.is_empty() {
+                        this.activate(this.active, window, cx);
+                    } else {
+                        this.focus.focus(window, cx);
+                    }
+                    match mode {
+                        Mode::Condition => this.set_condition(name.clone(), cx),
+                        Mode::Scratch => this.new_scratch(name, window, cx),
+                        Mode::BranchAt => this.branch_at(name, window, cx),
+                        Mode::Clone => this.clone_repository(name, cx),
+                        Mode::Ask => this.asked(name, window, cx),
+                        mode => this.use_path(*mode, name, window, cx),
+                    }
+                }
+                PaletteEvent::Dismiss if this.tabs.is_empty() => this.focus.focus(window, cx),
+                PaletteEvent::Dismiss => this.activate(this.active, window, cx),
+            }
+            cx.notify();
+        });
+        self.palette = Some((palette, subscription));
+        cx.notify();
+    }
+
+    pub(crate) fn palette(&self) -> Option<Entity<Palette>> {
+        self.palette.as_ref().map(|(p, _)| p.clone())
+    }
+
+    // — Commandes —
+
+    /// Enregistre ce qui est modifié avant de lancer : la commande doit voir le code affiché.
+    fn save_all(&mut self, cx: &mut Context<Self>) -> bool {
+        for ix in 0..self.tabs.len() {
+            if !self.tabs[ix].modified {
+                continue;
+            }
+            let text = self.tabs[ix].editor.read(cx).value();
+            let path = self.tabs[ix].document.path().to_path_buf();
+            let before = self.tabs[ix].document.saved_text().to_owned();
+            if let Err(error) = self.tabs[ix].document.save(&text, false) {
+                self.report(format!("{} : {error}", path.display()), cx);
+                return false;
+            }
+            self.tabs[ix].modified = false;
+            self.keep_version(&path, &before, cx);
+            self.keep_version(&path, &text, cx);
+            self.sync_saved(&path);
+            self.security.update(cx, |security, cx| security.rescan(cx));
+        }
+        true
+    }
+
+    pub(crate) fn run_task(&mut self, task: rsdev_core::task::Task, cx: &mut Context<Self>) {
+        if self.save_all(cx) {
+            self.panel = Some(Panel::Output);
+            self.runner.update(cx, |runner, cx| runner.run(&task, cx));
+            cx.notify();
+        }
+    }
+
+    /// Lance une commande choisie, que ⌘R relancera.
+    pub(crate) fn run_chosen(&mut self, task: rsdev_core::task::Task, cx: &mut Context<Self>) {
+        self.last_task = Some(task.clone());
+        self.run_task(task, cx);
+    }
+
+    /// Les commandes du fichier ouvert (JavaScript, TypeScript), puis celles du projet.
+    fn all_tasks(&self, cx: &Context<Self>) -> Vec<rsdev_core::task::Task> {
+        let mut tasks = match (&self.root, self.active_path()) {
+            (Some(root), Some(path)) => rsdev_core::task::javascript_file(root, &path),
+            _ => Vec::new(),
+        };
+        tasks.extend(self.runner.read(cx).tasks().iter().cloned());
+        tasks
+    }
+
+    /// Sans nom : la dernière commande choisie, sinon celle du fichier JavaScript ouvert, sinon la première du projet.
+    pub(crate) fn run_named(&mut self, label: Option<&str>, cx: &mut Context<Self>) {
+        let last = self.last_task.as_ref().filter(|_| label.is_none());
+        let task = last.cloned().or_else(|| {
+            self.all_tasks(cx)
+                .into_iter()
+                .find(|t| label.is_none_or(|l| t.label == l))
+        });
+        match task {
+            Some(task) => self.run_chosen(task, cx),
+            None => self.report("Aucune commande détectée dans ce projet", cx),
+        }
+    }
+
+    pub(super) fn choose_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let labels: Vec<String> = self.all_tasks(cx).into_iter().map(|t| t.label).collect();
+        if labels.is_empty() {
+            return self.report("Aucune commande détectée dans ce projet", cx);
+        }
+        self.show_palette(Palette::tasks, labels, window, cx);
+    }
+
+    pub(crate) fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panel == Some(Panel::Terminal) {
+            self.panel = None;
+            match self.tabs.is_empty() {
+                true => self.focus.focus(window, cx),
+                false => self.activate(self.active, window, cx),
+            }
+        } else if let Some(terminal) = self.open_terminal(cx) {
+            self.panel = Some(Panel::Terminal);
+            terminal.update(cx, |terminal, cx| terminal.focus(window, cx));
+        }
+        cx.notify();
+    }
+}
+
+impl Workspace {
+    fn register_actions(&mut self, root: Div, cx: &mut Context<Self>) -> Div {
+        root.on_action(cx.listener(Self::open_folder))
+            .on_action(
+                cx.listener(|this, _: &ToggleCommit, window, cx| this.toggle_commit(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &SaveAll, _, cx| {
+                if this.save_all(cx) {
+                    this.refresh_git(cx);
+                    this.report("Tout est enregistré", cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FindUsages, window, cx| this.find_usages(window, cx)))
+            .on_action(cx.listener(|this, _: &Rename, window, cx| this.start_rename(window, cx)))
+            .on_action(cx.listener(|this, _: &Format, window, cx| this.format(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &CodeActions, window, cx| this.show_actions(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &GoBack, window, cx| this.go(true, window, cx)))
+            .on_action(cx.listener(|this, _: &GoForward, window, cx| this.go(false, window, cx)))
+            .on_action(
+                cx.listener(|this, _: &FindSymbol, window, cx| this.open_symbols(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &FileStructure, window, cx| this.file_structure(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ToggleProblems, _, cx| this.toggle_problems(cx)))
+            .on_action(
+                cx.listener(|this, _: &NewFile, window, cx| {
+                    this.ask_path(Mode::NewFile, window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &MoveFile, window, cx| {
+                this.ask_path(Mode::MoveFile, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &Branches, window, cx| this.choose_branch(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleBreakpoint, _, cx| this.toggle_breakpoint(cx)))
+            .on_action(
+                cx.listener(|this, _: &StartDebug, window, cx| this.start_debugging(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &Resume, _, cx| this.resume("continue", cx)))
+            .on_action(cx.listener(|this, _: &StepOver, _, cx| this.resume("next", cx)))
+            .on_action(cx.listener(|this, _: &StepInto, _, cx| this.resume("stepIn", cx)))
+            .on_action(cx.listener(|this, _: &StepOut, _, cx| this.resume("stepOut", cx)))
+            .on_action(cx.listener(|this, _: &StopDebug, _, cx| this.stop_debugging(cx)))
+            .on_action(cx.listener(Self::save))
+            .on_action(cx.listener(Self::close_active))
+            .on_action(cx.listener(Self::quit))
+            .on_action(cx.listener(|this, _: &FindFile, window, cx| {
+                this.open_palette(Mode::Files, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FindText, window, cx| {
+                this.open_palette(Mode::Text, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RunFirst, _, cx| this.run_named(None, cx)))
+            .on_action(cx.listener(|this, _: &ChooseTask, window, cx| this.choose_task(window, cx)))
+            .on_action(cx.listener(|this, _: &TogglePanel, _, cx| {
+                this.panel = match this.panel {
+                    Some(Panel::Output) => None,
+                    _ => Some(Panel::Output),
+                };
+                cx.notify();
+            }))
+            .on_action(
+                cx.listener(|this, _: &ToggleTerminal, window, cx| {
+                    this.toggle_terminal(window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
+            .on_action(
+                cx.listener(|this, _: &TreeNewFile, window, cx| this.tree_new_file(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &TreeRename, window, cx| this.tree_rename(window, cx)))
+            .on_action(cx.listener(|this, _: &TreeCopyPath, _, cx| this.tree_copy_path(cx)))
+            .on_action(cx.listener(|this, _: &TreeReveal, _, cx| this.tree_reveal(cx)))
+            .on_action(cx.listener(|this, _: &TreeDelete, window, cx| this.tree_delete(window, cx)))
+            .on_action(cx.listener(|this, _: &FindTodos, window, cx| this.find_todos(window, cx)))
+            .on_action(cx.listener(|this, _: &FindEverywhere, window, cx| {
+                let roots = this.project_roots();
+                this.show_palette(Palette::everywhere, roots, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ShowRepositories, _, cx| this.show_repositories(cx)))
+            .on_action(cx.listener(|this, _: &ShowDocker, _, cx| this.show_docker(cx)))
+            .on_action(cx.listener(|this, _: &GitClone, window, cx| {
+                this.show_palette(Palette::path, (Mode::Clone, String::new()), window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleComment, window, cx| {
+                this.edit_lines(lines::LineEdit::Comment, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &DuplicateLine, window, cx| {
+                this.edit_lines(lines::LineEdit::Duplicate, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &DeleteLine, window, cx| {
+                this.edit_lines(lines::LineEdit::Delete, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &MoveLineUp, window, cx| {
+                this.edit_lines(lines::LineEdit::Up, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &MoveLineDown, window, cx| {
+                this.edit_lines(lines::LineEdit::Down, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &OpenRelated, window, cx| this.open_related(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ShowPostgres, window, cx| this.choose_postgres(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &NextProblem, window, cx| {
+                this.jump_to_problem(true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PreviousProblem, window, cx| {
+                this.jump_to_problem(false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NewScratch, window, cx| {
+                this.show_palette(Palette::path, (Mode::Scratch, "rs".into()), window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleAutosave, _, cx| this.toggle_autosave(cx)))
+            .on_action(cx.listener(|this, _: &ShowSettings, _, cx| this.show_settings(cx)))
+            .on_action(cx.listener(|this, _: &ShowParameters, _, cx| this.ask_signature(cx)))
+            .on_action(cx.listener(|this, _: &CloseOtherTabs, window, cx| {
+                this.close_others(true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &CloseAllTabs, window, cx| {
+                this.close_others(false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ReopenTab, window, cx| this.reopen_tab(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleBookmark, _, cx| this.toggle_bookmark(cx)))
+            .on_action(
+                cx.listener(|this, _: &ShowBookmarks, window, cx| this.show_bookmarks(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &LocalHistory, window, cx| {
+                    this.show_local_history(window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &GitMerge, window, cx| this.choose_merge(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &GitRebase, window, cx| this.choose_rebase(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &GitAbortMerge, window, cx| this.abort_operation(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &GitResolveConflicts, window, cx| {
+                this.open_conflicts(window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &GitContinue, window, cx| {
+                    this.continue_operation(window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &GitStash, window, cx| this.stash(false, window, cx)))
+            .on_action(cx.listener(|this, _: &GitUnstash, window, cx| this.stash(true, window, cx)))
+            .on_action(cx.listener(|this, _: &SendRequest, _, cx| this.send_request(cx)))
+            .on_action(cx.listener(|this, _: &FindImplementations, window, cx| {
+                this.find_implementations(window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &FindCallers, window, cx| this.find_callers(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &SplitEditor, window, cx| this.toggle_split(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(Some(1.), cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom(Some(-1.), cx)))
+            .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom(None, cx)))
+            .on_action(
+                cx.listener(|this, _: &ToggleFormatOnSave, _, cx| this.toggle_format_on_save(cx)),
+            )
+            .on_action(cx.listener(|this, _: &ToggleFixOnSave, _, cx| this.toggle_fix_on_save(cx)))
+            .on_action(cx.listener(|this, _: &ToggleLint, _, cx| this.toggle_lint(cx)))
+            .on_action(cx.listener(|this, _: &BreakpointCondition, window, cx| {
+                this.ask_condition(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &GitFetch, _, cx| this.sync(git::Remote::Fetch, cx)))
+            .on_action(cx.listener(|this, _: &GitPull, _, cx| this.sync(git::Remote::Pull, cx)))
+            .on_action(cx.listener(|this, _: &GitPush, _, cx| this.sync(git::Remote::Push, cx)))
+            .on_action(
+                cx.listener(|this, _: &ReplaceInFiles, window, cx| this.show_replace(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &TogglePreview, _, cx| this.toggle_preview(cx)))
+            .on_action(cx.listener(|this, _: &NewWindow, window, cx| this.new_window(window, cx)))
+            .on_action(cx.listener(|_, _: &NextProject, _, cx| cx.emit(WorkspaceEvent::Cycle(1))))
+            .on_action(
+                cx.listener(|_, _: &PreviousProject, _, cx| cx.emit(WorkspaceEvent::Cycle(-1))),
+            )
+            .on_action(
+                cx.listener(|this, _: &ToggleServices, _, cx| {
+                    this.toggle_panel(Panel::Services, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &ToggleQuality, _, cx| this.toggle_panel(Panel::Quality, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ToggleSecurity, _, cx| {
+                    this.toggle_panel(Panel::Security, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &RunTests, _, cx| this.run_tests(Vec::new(), cx)))
+            .on_action(cx.listener(|this, _: &SecurityRescan, _, cx| {
+                this.security_command(SecurityCommand::Rescan, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SecurityVulnerabilities, _, cx| {
+                this.security_command(SecurityCommand::Vulnerabilities, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SecurityUpdates, _, cx| {
+                this.security_command(SecurityCommand::Updates, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SecurityReport, _, cx| {
+                this.security_command(SecurityCommand::Report, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SecuritySbom, _, cx| {
+                this.security_command(SecurityCommand::Sbom, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SecuritySarif, _, cx| {
+                this.security_command(SecurityCommand::Sarif, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SecurityHistory, _, cx| {
+                this.security_command(SecurityCommand::History, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SecurityNotices, _, cx| {
+                this.security_command(SecurityCommand::Notices, cx)
+            }))
+            .on_action(cx.listener(|this, _: &QualityFix, window, cx| this.quality_fix(window, cx)))
+            .on_action(cx.listener(|this, _: &QualityLint, _, cx| this.quality_lint(cx)))
+            .on_action(cx.listener(|this, _: &QualityFormatProject, _, cx| {
+                this.quality_project("formater le projet", cx)
+            }))
+            .on_action(cx.listener(|this, _: &QualityCheckProject, _, cx| {
+                this.quality_project("analyser le projet", cx)
+            }))
+            .on_action(cx.listener(|this, _: &QualityFixProject, _, cx| {
+                this.quality_project("corriger le projet", cx)
+            }))
+            .on_action(cx.listener(|this, _: &RunTestAtCursor, _, cx| this.run_test_at_cursor(cx)))
+            .on_action(cx.listener(|this, _: &ToggleTheme, _, cx| this.toggle_theme(cx)))
+            .on_action(
+                cx.listener(|this, _: &SearchEverywhere, window, cx| {
+                    this.open_commands(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &RecentFiles, window, cx| this.open_recent(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &NextChange, window, cx| this.go_to_change(true, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &PreviousChange, window, cx| {
+                this.go_to_change(false, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &RevertChange, window, cx| this.revert_change(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ExpandSelection, window, cx| {
+                this.expand_selection(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ShrinkSelection, _, cx| this.shrink_selection(cx)))
+            .on_action(cx.listener(|this, _: &FileHistory, window, cx| {
+                this.show_file_history(false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SelectionHistory, window, cx| {
+                this.show_file_history(true, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &GitStashNamed, window, cx| this.stash_named(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &GitStashApply, window, cx| {
+                this.choose_stash(gitmore::GitChoice::StashApply, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &GitStashPop, window, cx| {
+                this.choose_stash(gitmore::GitChoice::StashPop, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &GitStashDrop, window, cx| {
+                this.choose_stash(gitmore::GitChoice::StashDrop, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &GitStashShow, window, cx| {
+                this.choose_stash(gitmore::GitChoice::StashShow, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &GitTagCreate, window, cx| this.tag_here(window, cx)))
+            .on_action(cx.listener(|this, _: &GitTagDelete, window, cx| {
+                this.choose_tag(gitmore::GitChoice::TagDelete, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &GitTagPush, window, cx| {
+                this.choose_tag(gitmore::GitChoice::TagPush, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &GitBranchDelete, window, cx| {
+                this.choose_branch_to(gitmore::GitChoice::BranchDelete, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &GitBranchRename, window, cx| {
+                this.choose_branch_to(gitmore::GitChoice::BranchRename, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &GitUndoCommit, window, cx| this.undo_commit(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &GitReflog, window, cx| this.show_reflog(window, cx)))
+            .on_action(cx.listener(|this, _: &GitRestoreFile, window, cx| {
+                this.choose_restore_commit(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &GitCompare, window, cx| {
+                this.choose_branch_to(gitmore::GitChoice::Compare, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &GitCompareFile, window, cx| {
+                this.choose_compare_file(window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &GitBisectStart, window, cx| this.bisect_start(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &GitBisectGood, window, cx| {
+                this.bisect_mark(Some("good"), window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &GitBisectBad, window, cx| {
+                this.bisect_mark(Some("bad"), window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &GitBisectSkip, window, cx| {
+                this.bisect_mark(Some("skip"), window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &GitBisectEnd, window, cx| {
+                    this.bisect_mark(None, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &GitForcePush, window, cx| {
+                    this.confirm_force_push(window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &GitCheckoutRemote, window, cx| {
+                this.choose_remote_branch(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &GitOutgoing, window, cx| {
+                this.show_sync_range(true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &GitIncoming, window, cx| {
+                this.show_sync_range(false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &GitWorktreeOpen, window, cx| {
+                this.choose_worktree(gitmore::GitChoice::WorktreeOpen, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &GitWorktreeAdd, window, cx| this.add_worktree(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &GitWorktreeRemove, window, cx| {
+                this.choose_worktree(gitmore::GitChoice::WorktreeRemove, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &TreeIgnore, _, cx| this.tree_ignore(cx)))
+            .on_action(cx.listener(|this, _: &GoToType, window, cx| this.go_to_type(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleHints, _, cx| this.toggle_hints(cx)))
+            .on_action(cx.listener(|this, _: &GoToLine, window, cx| this.ask_line(window, cx)))
+    }
+}

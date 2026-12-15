@@ -1,0 +1,22 @@
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+  <title>Kiln</title>
+  <g id="marque-m">
+    <defs>
+      <linearGradient id="m-verre" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0b1a2c"/><stop offset="1" stop-color="#040810"/></linearGradient>
+      <radialGradient id="m-lueur" cx="0.5" cy="0.52" r="0.6"><stop offset="0" stop-color="#3bd6ff" stop-opacity="0.42"/><stop offset="0.55" stop-color="#3bd6ff" stop-opacity="0.08"/><stop offset="1" stop-color="#3bd6ff" stop-opacity="0"/></radialGradient>
+      <linearGradient id="m-reflet" x1="0" y1="0" x2="0" y2="0.5"><stop offset="0" stop-color="#fff" stop-opacity="0.10"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+      <linearGradient id="m-bord" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.32"/><stop offset="0.5" stop-color="#fff" stop-opacity="0.04"/><stop offset="1" stop-color="#3bd6ff" stop-opacity="0.3"/></linearGradient>
+      <linearGradient id="m-s" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b8f2ff"/><stop offset="0.45" stop-color="#3bd6ff"/><stop offset="1" stop-color="#1e9fd6"/></linearGradient>
+      <filter id="m-flou" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="41.2"/></filter>
+      <clipPath id="m-forme"><rect x="100" y="100" width="824" height="824" rx="185.4"/></clipPath>
+    </defs>
+    <g clip-path="url(#m-forme)">
+      <rect x="100" y="100" width="824" height="824" fill="url(#m-verre)"/>
+      <rect x="100" y="100" width="824" height="824" fill="url(#m-lueur)"/>
+      <path d="M440.96 545.04H416.0V734.48H321.28V286.4799999999999H416.0V483.59999999999997L438.4 473.99999999999994L572.8 286.4799999999999H680.96L538.88 473.99999999999994L501.76 498.31999999999994L540.1600000000001 523.92L702.72 734.48H585.6Z" fill="#3bd6ff" opacity="0.75" filter="url(#m-flou)"/>
+      <path d="M440.96 545.04H416.0V734.48H321.28V286.4799999999999H416.0V483.59999999999997L438.4 473.99999999999994L572.8 286.4799999999999H680.96L538.88 473.99999999999994L501.76 498.31999999999994L540.1600000000001 523.92L702.72 734.48H585.6Z" fill="url(#m-s)"/>
+      <rect x="100" y="100" width="824" height="824" fill="url(#m-reflet)"/>
+    </g>
+    <rect x="104.9" y="104.9" width="814.1" height="814.1" rx="180.5" fill="none" stroke="url(#m-bord)" stroke-width="9.9"/>
+  </g>
+</svg>
