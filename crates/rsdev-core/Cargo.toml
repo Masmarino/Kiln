@@ -28,5 +28,5 @@ tokio-util = { version = "0.7.20", features = ["compat"] }
 chrono = { version = "0.4.46", default-features = false, features = ["alloc"] }
 mongodb = { version = "3.11.0", features = ["sync"] }
 oracle = "0.6.3"
-toml = "0.9"
+toml = "1.2"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
