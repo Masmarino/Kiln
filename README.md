@@ -39,7 +39,7 @@ Pour une application à double-cliquer : `scripts/bundle.sh --release`, puis `ta
 | ⌘/ | Commenter ou décommenter les lignes |
 | ⌘D · ⌃⇧K | Dupliquer · supprimer la ligne |
 | ⌥⇧⌘↑ · ⌥⇧⌘↓ | Monter · descendre la ligne |
-| ⌘, | Réglages : thème, taille du code, formatage, corrections et analyse du linter, enregistrement automatique |
+| ⌘, | Réglages (voir ci-dessous) |
 | ⌘P | Aller au fichier |
 | ⇧⌘F | Chercher dans le projet |
 | ⌘R | Relancer la dernière commande choisie, sinon la première du projet |
@@ -71,7 +71,25 @@ les résultats en arbre, la sortie d'un échec et relance un test.
 Arbre du projet avec état Git, coloration (Rust, TS, JS, Java, Kotlin, HTML, CSS, TOML, YAML, Markdown, SQL, shell, JSON),
 et pour Rust : erreurs, complétion, survol, aller à la définition.
 
-### Git, requêtes HTTP, réglages
+### Réglages et menus
+
+- **Réglages (⌘,)** : quatre catégories (Apparence, Éditeur, Qualité du code, Sécurité) et une recherche qui ignore
+  les accents et accepte plusieurs mots (« retour ligne », « eslint pause »). Chaque réglage s'applique tout de suite,
+  même aux éditeurs déjà ouverts, et s'enregistre pour toutes les fenêtres.
+  - *Apparence* : thème sombre « Braise », clair « Papier » ou celui du système (suivi en direct), police du code,
+    taille du code et de l'interface, types inférés.
+  - *Éditeur* : largeur d'indentation (2, 4, 8) ou tabulations, retour à la ligne automatique, numéros de ligne,
+    guides d'indentation, repli du code, espaces visibles, enregistrement automatique.
+  - *Qualité du code* : formater et corriger à l'enregistrement, linter du projet, analyse pendant la frappe et sa
+    pause (200 ms à 3 s), proposition des outils manquants.
+  - *Sécurité* : audit à l'ouverture d'un projet, soulignement des constats dans l'éditeur.
+  - « Rétablir par défaut » remet les réglages à leur valeur d'origine sans toucher aux projets ni aux onglets.
+  - La liste des réglages est déclarée dans `rsdev-core/src/settings.rs` : en ajouter un l'affiche, le rend
+    cherchable et l'enregistre.
+- **Menus** : Kiln, Fichier, Édition, Affichage, Naviguer, Code, Git, Sécurité, Exécuter. Les actions rares (rebase,
+  stash, étiquettes, bisect, arbres de travail…) sont dans des sous-menus ; les raccourcis s'affichent à côté.
+
+### Git, requêtes HTTP
 
 - Journal Git : graphe de toutes les branches, étiquettes, « Cherry-pick », « Branche ici… » et « Annuler ce commit » (un conflit est
   abandonné et l'arbre revient à son état d'avant).
@@ -128,6 +146,20 @@ et pour Rust : erreurs, complétion, survol, aller à la définition.
   - **À la demande** : ⌥⌘L reformate avec l'outil du projet, sans enregistrer. ⇧⌘A propose « Qualité : corriger le
     fichier », « analyser le fichier », « formater / analyser / corriger tout le projet » (lancés dans le panneau
     Exécution) et les trois réglages (formater, corriger, analyser).
+  - **Panneau Qualité** (icône baguette de la barre latérale, ou ⇧⌘A « Panneau Qualité ») : les outils détectés avec
+    leur version et leur fichier de configuration, des boutons « Formater / Corriger le projet » (lancés dans le panneau
+    Exécution) et « Analyser le projet », qui lance ESLint ou Ruff une fois sur tous les fichiers et liste les problèmes
+    (clic : le fichier s'ouvre à la ligne ; « Erreurs seulement » filtre).
+  - **Outils à ajouter.** Quand le projet n'a pas d'outil, le panneau le propose, et la barre d'état le signale à
+    l'ouverture. Chaque carte dit ce qu'elle crée : Prettier (`.prettierrc`, `.prettierignore`), ESLint (avec
+    typescript-eslint si `tsconfig.json`), Biome (alternative aux deux, exclue de « Tout ajouter »), Ruff, `.editorconfig`,
+    et côté sécurité Dependabot, CodeQL, les secrets dans `.gitignore` et `SECURITY.md` (ces trois-là seulement pour un
+    projet versionné). « Ajouter » écrit les fichiers (jamais par-dessus un fichier existant) puis lance l'installation avec
+    le gestionnaire du projet (npm, pnpm, yarn, bun ; Ruff dans le `.venv` s'il existe). « Plus tard » écarte la
+    proposition dans `.kiln/setup-dismissed.json`.
+  - **Performance du lint.** Le texte déjà analysé n'est pas relancé, un seul processus tourne par fichier (si le texte
+    change pendant ce temps, une analyse suit), l'analyse attend 0,7 s de pause de frappe, et tout se passe hors du fil de
+    l'interface.
   - Limites : ESLint et Ruff ne sont lancés que sur les fichiers qu'ils gèrent ; ESLint 9 ou plus est attendu
     (`--stdin-filename`). Je n'ai essayé Prettier et ESLint que sur un petit projet JavaScript ; Biome, Ruff et Black ne
     sont couverts que par des tests avec de faux outils.

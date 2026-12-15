@@ -5,7 +5,7 @@ use std::path::Path;
 use rsdev_core::state::{Session, State};
 
 use super::*;
-use crate::{appearance, palette::Command};
+use crate::palette::Command;
 
 /// Les actions proposées par « Chercher partout », avec leur raccourci.
 pub(super) fn commands() -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
@@ -334,8 +334,7 @@ impl Workspace {
         self.state = State::load(&path);
         self.store = Some(path);
         self.sidebar = !self.state.hide_sidebar;
-        appearance::set_dark(!self.state.light, cx);
-        appearance::set_code_size(self.state.font_size, cx);
+        self.apply_theme(window, cx);
         crate::lsp::HINTS.store(!self.state.hide_hints, std::sync::atomic::Ordering::Relaxed);
         match self.root.clone() {
             Some(root) => self.restore(&root, window, cx),

@@ -15,9 +15,6 @@ enum Apply {
     Edit,
 }
 
-/// La pause de frappe avant d'analyser : assez longue pour ne pas lancer un outil à chaque lettre.
-const LINT_PAUSE: std::time::Duration = std::time::Duration::from_millis(700);
-
 fn text_hash(text: &str) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut hasher = DefaultHasher::new();
@@ -260,11 +257,15 @@ impl Workspace {
         let Some(root) = &self.root else {
             return;
         };
-        if !self.state.lint || quality::linter_for(root, &path).is_none() {
+        if !self.state.lint
+            || !self.state.lint_on_type
+            || quality::linter_for(root, &path).is_none()
+        {
             return;
         }
+        let pause = std::time::Duration::from_millis(u64::from(self.state.lint_pause_ms));
         self.lint_timer = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(LINT_PAUSE).await;
+            cx.background_executor().timer(pause).await;
             this.update(cx, |this, cx| this.lint_file(path, cx)).ok();
         }));
     }

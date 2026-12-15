@@ -39,6 +39,21 @@ pub fn set_code_size(size: Option<f32>, cx: &mut App) {
     }
 }
 
+/// La police du code ; `None` revient à celle du thème.
+pub fn set_code_font(family: Option<&str>, cx: &mut App) {
+    Theme::global_mut(cx).mono_font_family = family.unwrap_or(DEFAULT_MONO).to_owned().into();
+    cx.refresh_windows();
+}
+
+/// La taille du texte de l'interface ; `None` revient à celle du thème.
+pub fn set_ui_size(size: Option<f32>, cx: &mut App) {
+    Theme::global_mut(cx).font_size = px(size.unwrap_or(DEFAULT_UI_SIZE));
+    cx.refresh_windows();
+}
+
+const DEFAULT_MONO: &str = "Menlo";
+const DEFAULT_UI_SIZE: f32 = 13.;
+
 /// Une icône Lucide par son nom.
 pub fn icon(name: &str) -> Icon {
     Icon::empty().path(format!("icons/{name}.svg"))

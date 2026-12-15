@@ -6,6 +6,8 @@ use lsp_types::TextEdit;
 use rsdev_core::lsp::edit;
 
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::input::TabSize;
+use rsdev_core::settings::{self, Category, Kind, Setting, Value};
 
 use super::{viewers::Viewer, *};
 use crate::{appearance, lsp::HINTS};
@@ -20,13 +22,7 @@ impl Workspace {
             return;
         };
         let saved = State::load(store);
-        self.state.light = saved.light;
-        self.state.font_size = saved.font_size;
-        self.state.format_on_save = saved.format_on_save;
-        self.state.fix_on_save = saved.fix_on_save;
-        self.state.lint = saved.lint;
-        self.state.autosave = saved.autosave;
-        self.state.hide_hints = saved.hide_hints;
+        settings::copy(&saved, &mut self.state);
     }
 
     pub(super) fn show_settings(&mut self, cx: &mut Context<Self>) {
@@ -36,139 +32,353 @@ impl Workspace {
     }
 
     pub(super) fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
-        let row = |label: &'static str, help: &'static str, control: AnyElement, cx: &App| {
-            h_flex()
-                .w(px(560.))
-                .py_3()
-                .gap_4()
-                .justify_between()
-                .border_b_1()
-                .border_color(cx.theme().border)
-                .child(
-                    v_flex().child(label).child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(help),
-                    ),
-                )
-                .child(control)
-        };
-        let theme = |id: &'static str, label: &'static str, light: bool| {
-            Button::new(id)
-                .label(label)
-                .xsmall()
-                .when(self.state.light != light, |b| b.ghost())
-                .on_click(cx.listener(move |this, _, _, cx| this.set_light(light, cx)))
-        };
-        let zoom = |id: &'static str, label: &'static str, steps: Option<f32>| {
-            Button::new(id)
-                .label(label)
-                .xsmall()
-                .ghost()
-                .on_click(cx.listener(move |this, _, _, cx| this.zoom(steps, cx)))
-        };
-        let themes = h_flex()
+        let query = self.settings_search.read(cx).value().to_string();
+        let searching = !query.trim().is_empty();
+        let visible: Vec<(usize, &'static Setting)> = settings::all()
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| {
+                if searching {
+                    settings::matches(s, &query)
+                } else {
+                    s.category == self.settings_category
+                }
+            })
+            .collect();
+        let nav = v_flex()
+            .w(px(180.))
+            .flex_shrink_0()
             .gap_1()
-            .child(theme("theme-dark", "Sombre", false))
-            .child(theme("theme-light", "Clair", true));
-        let sizes = h_flex()
-            .gap_1()
-            .child(zoom("smaller", "−", Some(-1.)))
+            .children(Category::ALL.iter().map(|&category| {
+                let count = settings::all()
+                    .iter()
+                    .filter(|s| s.category == category)
+                    .count();
+                let selected = !searching && self.settings_category == category;
+                h_flex()
+                    .id(("settings-category", category as usize))
+                    .h(px(30.))
+                    .px_3()
+                    .gap_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .justify_between()
+                    .text_sm()
+                    .when(selected, |d| {
+                        d.bg(cx.theme().list_active)
+                            .text_color(cx.theme().foreground)
+                            .font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .when(!selected, |d| {
+                        d.text_color(cx.theme().muted_foreground)
+                            .hover(|d| d.bg(cx.theme().list_hover))
+                    })
+                    .child(category.label())
+                    .child(div().text_xs().child(count.to_string()))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.settings_category = category;
+                        this.settings_search
+                            .update(cx, |search, cx| search.set_value("", window, cx));
+                        cx.notify();
+                    }))
+            }))
             .child(
-                div()
-                    .w_8()
-                    .text_center()
-                    .child(format!("{}", f32::from(cx.theme().mono_font_size))),
-            )
-            .child(zoom("bigger", "+", Some(1.)))
-            .child(zoom("default-size", "Par défaut", None));
-        let format = Checkbox::new("format-on-save")
-            .checked(self.state.format_on_save)
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_format_on_save(cx)));
-        let fix = Checkbox::new("fix-on-save")
-            .checked(self.state.fix_on_save)
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_fix_on_save(cx)));
-        let lint = Checkbox::new("lint")
-            .checked(self.state.lint)
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_lint(cx)));
-        let autosave = Checkbox::new("autosave")
-            .checked(self.state.autosave)
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_autosave(cx)));
-        let hints = Checkbox::new("hints")
-            .checked(!self.state.hide_hints)
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_hints(cx)));
-        let rows = [
-            row(
-                "Thème",
-                "Pour toute l'application",
-                themes.into_any_element(),
-                cx,
-            ),
-            row(
-                "Taille du code",
-                "⌘+ et ⌘- dans l'éditeur",
-                sizes.into_any_element(),
-                cx,
-            ),
-            row(
-                "Formater à l'enregistrement",
-                "Prettier, Biome, Ruff ou Black s'ils sont configurés, sinon le serveur de langage",
-                format.into_any_element(),
-                cx,
-            ),
-            row(
-                "Corriger à l'enregistrement",
-                "Les corrections automatiques d'ESLint ou de Ruff, avant le formatage",
-                fix.into_any_element(),
-                cx,
-            ),
-            row(
-                "Analyser avec le linter du projet",
-                "ESLint ou Ruff, au chargement et à l'enregistrement : les problèmes sont soulignés",
-                lint.into_any_element(),
-                cx,
-            ),
-            row(
-                "Enregistrement automatique",
-                "Quand la fenêtre perd la main",
-                autosave.into_any_element(),
-                cx,
-            ),
-            row(
-                "Types inférés dans le code",
-                "Et noms de paramètres, donnés par le serveur de langage",
-                hints.into_any_element(),
-                cx,
-            ),
-        ];
+                div().pt_4().child(
+                    Button::new("settings-reset")
+                        .label("Rétablir par défaut")
+                        .ghost()
+                        .xsmall()
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.reset_settings(window, cx)),
+                        ),
+                ),
+            );
+        let rows: Vec<_> = visible
+            .iter()
+            .map(|&(ix, setting)| {
+                let control = self.setting_control(ix, setting, cx);
+                v_flex()
+                    .py_3()
+                    .gap_1()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .when(searching, |d| {
+                        d.child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().primary)
+                                .child(setting.category.label()),
+                        )
+                    })
+                    .child(
+                        h_flex()
+                            .gap_4()
+                            .justify_between()
+                            .child(
+                                v_flex()
+                                    .min_w_0()
+                                    .child(
+                                        div().font_weight(FontWeight::MEDIUM).child(setting.label),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(setting.help),
+                                    ),
+                            )
+                            .child(control),
+                    )
+            })
+            .collect();
+        let title = if searching {
+            format!("{} résultat(s)", visible.len())
+        } else {
+            self.settings_category.label().to_owned()
+        };
         v_flex()
             .size_full()
             .items_center()
             .pt_8()
+            .px_6()
             .text_sm()
             .child(
-                h_flex()
-                    .w(px(560.))
-                    .justify_between()
+                v_flex()
+                    .w_full()
+                    .max_w(px(900.))
+                    .h_full()
+                    .gap_4()
                     .child(
-                        div()
-                            .text_xl()
-                            .font_weight(FontWeight::BOLD)
-                            .child("Réglages"),
+                        h_flex()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_xl()
+                                    .font_weight(FontWeight::BOLD)
+                                    .child("Réglages"),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(
+                                        div().w(px(260.)).child(Input::new(&self.settings_search)),
+                                    )
+                                    .child(
+                                        Button::new("close-settings")
+                                            .label("Fermer")
+                                            .ghost()
+                                            .xsmall()
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.close_viewer(window, cx)
+                                            })),
+                                    ),
+                            ),
                     )
                     .child(
-                        Button::new("close-settings")
-                            .label("Fermer")
-                            .ghost()
-                            .xsmall()
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.close_viewer(window, cx)),
+                        h_flex()
+                            .flex_1()
+                            .min_h_0()
+                            .gap_6()
+                            .items_start()
+                            .child(nav)
+                            .child(
+                                v_flex()
+                                    .id("settings-list")
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .overflow_y_scroll()
+                                    .child(
+                                        div()
+                                            .pb_2()
+                                            .text_lg()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(title),
+                                    )
+                                    .children(rows)
+                                    .when(visible.is_empty(), |d| {
+                                        d.child(
+                                            div()
+                                                .py_6()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child("Aucun réglage ne correspond."),
+                                        )
+                                    }),
                             ),
                     ),
             )
-            .children(rows)
             .into_any_element()
+    }
+
+    /// Le contrôle d'un réglage : une case, des choix ou un nombre à régler par − et +.
+    fn setting_control(
+        &self,
+        ix: usize,
+        setting: &'static Setting,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = setting.id;
+        let current = settings::get(&self.state, id);
+        match (setting.kind, current) {
+            (Kind::Toggle, Some(Value::Bool(on))) => Checkbox::new(("setting-toggle", ix))
+                .checked(on)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.change_setting(id, Value::Bool(!on), window, cx)
+                }))
+                .into_any_element(),
+            (Kind::Choice(options), Some(Value::Text(chosen))) => h_flex()
+                .gap_1()
+                .children(options.iter().enumerate().map(|(n, &(value, label))| {
+                    Button::new(("setting-choice", ix * 16 + n))
+                        .label(label)
+                        .xsmall()
+                        .when(chosen != value, |b| b.ghost())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.change_setting(id, Value::Text(value.to_owned()), window, cx)
+                        }))
+                }))
+                .into_any_element(),
+            (
+                Kind::Number {
+                    min,
+                    max,
+                    step,
+                    unit,
+                },
+                Some(Value::Number(n)),
+            ) => {
+                let to = move |delta: i64| (n + delta).clamp(min, max);
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .child(
+                        Button::new(("setting-minus", ix))
+                            .label("−")
+                            .xsmall()
+                            .ghost()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.change_setting(id, Value::Number(to(-step)), window, cx)
+                            })),
+                    )
+                    .child(div().w(px(72.)).text_center().child(format!("{n} {unit}")))
+                    .child(
+                        Button::new(("setting-plus", ix))
+                            .label("+")
+                            .xsmall()
+                            .ghost()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.change_setting(id, Value::Number(to(step)), window, cx)
+                            })),
+                    )
+                    .into_any_element()
+            }
+            _ => div().into_any_element(),
+        }
+    }
+
+    /// Règle un réglage, l'enregistre et l'applique tout de suite.
+    pub(super) fn change_setting(
+        &mut self,
+        id: &'static str,
+        value: Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync_settings();
+        if let Err(error) = settings::set(&mut self.state, id, value) {
+            return self.report(error, cx);
+        }
+        self.save_settings(|_| {}, cx);
+        self.apply_setting(id, window, cx);
+        cx.notify();
+    }
+
+    fn apply_setting(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match id {
+            "theme" | "code_font" | "code_size" | "ui_size" => self.apply_theme(window, cx),
+            "hints" => self.apply_hints(cx),
+            "tab_size" | "hard_tabs" | "soft_wrap" | "line_numbers" | "indent_guides"
+            | "folding" | "whitespace" => self.apply_editor_options(window, cx),
+            "lint" => self.apply_lint(cx),
+            "security_marks" => self.refresh_security_marks(cx),
+            _ => {}
+        }
+    }
+
+    /// Thème (ou celui du système), polices et tailles.
+    pub(super) fn apply_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dark = if self.state.follow_system {
+            matches!(
+                window.appearance(),
+                WindowAppearance::Dark | WindowAppearance::VibrantDark
+            )
+        } else {
+            !self.state.light
+        };
+        appearance::set_dark(dark, cx);
+        appearance::set_code_font(self.state.font_family.as_deref(), cx);
+        appearance::set_ui_size(self.state.ui_font_size, cx);
+        appearance::set_code_size(self.state.font_size, cx);
+    }
+
+    fn apply_hints(&mut self, cx: &mut Context<Self>) {
+        HINTS.store(!self.state.hide_hints, Ordering::Relaxed);
+        let names: Vec<&str> = self.servers.keys().copied().collect();
+        for name in names {
+            self.refresh_hints(name, cx);
+        }
+    }
+
+    fn apply_lint(&mut self, cx: &mut Context<Self>) {
+        if self.state.lint {
+            let paths: Vec<PathBuf> = self
+                .tabs
+                .iter()
+                .map(|t| t.document.path().to_path_buf())
+                .collect();
+            for path in paths {
+                self.lint_file(path, cx);
+            }
+        } else {
+            self.lint.clear();
+            self.refresh_security_marks(cx);
+        }
+    }
+
+    /// L'indentation choisie, pour les éditeurs et pour le formatage du serveur de langage.
+    pub(super) fn tab_size(&self) -> TabSize {
+        TabSize {
+            tab_size: self.state.tab_size,
+            hard_tabs: self.state.hard_tabs,
+        }
+    }
+
+    /// Applique aux éditeurs déjà ouverts ce qui se règle à chaud.
+    pub(super) fn apply_editor_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        let tab = self.tab_size();
+        for tab_state in &self.tabs {
+            tab_state.editor.update(cx, |editor, cx| {
+                editor.set_soft_wrap(state.soft_wrap, window, cx);
+                editor.set_line_number(state.line_numbers, window, cx);
+                editor.set_indent_guides(state.indent_guides, window, cx);
+                editor.set_folding(state.folding, window, cx);
+                editor.set_show_whitespaces(state.show_whitespace, window, cx);
+                editor.set_tab_size(tab, cx);
+            });
+        }
+    }
+
+    /// Remet les réglages à leur valeur d'origine, sans toucher aux projets ni aux onglets.
+    pub(super) fn reset_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        settings::reset(&mut self.state);
+        self.save_settings(|_| {}, cx);
+        self.apply_theme(window, cx);
+        self.apply_hints(cx);
+        self.apply_editor_options(window, cx);
+        self.apply_lint(cx);
+        self.report("Réglages remis à leur valeur d'origine", cx);
+        cx.notify();
     }
 
     fn save_settings(&mut self, change: impl FnOnce(&mut State), cx: &mut Context<Self>) {
@@ -176,13 +386,7 @@ impl Workspace {
         let Some(store) = &self.store else { return };
         // Relire d'abord : une autre fenêtre a pu écrire depuis.
         let mut saved = State::load(store);
-        saved.light = self.state.light;
-        saved.font_size = self.state.font_size;
-        saved.format_on_save = self.state.format_on_save;
-        saved.fix_on_save = self.state.fix_on_save;
-        saved.lint = self.state.lint;
-        saved.autosave = self.state.autosave;
-        saved.hide_hints = self.state.hide_hints;
+        settings::copy(&self.state, &mut saved);
         if let Err(error) = saved.save(store) {
             self.report(format!("Réglages non enregistrés : {error}"), cx);
         }
@@ -202,7 +406,13 @@ impl Workspace {
     pub(super) fn set_light(&mut self, light: bool, cx: &mut Context<Self>) {
         appearance::set_dark(!light, cx);
         appearance::set_code_size(self.state.font_size, cx);
-        self.save_settings(|state| state.light = light, cx);
+        self.save_settings(
+            |state| {
+                state.light = light;
+                state.follow_system = false;
+            },
+            cx,
+        );
     }
 
     pub(super) fn toggle_format_on_save(&mut self, cx: &mut Context<Self>) {
@@ -310,7 +520,7 @@ impl Workspace {
         let response = server.client.request(
             "textDocument/formatting",
             json!({"textDocument": {"uri": uri::from_path(&path)},
-                "options": {"tabSize": 4, "insertSpaces": true}}),
+                "options": {"tabSize": self.state.tab_size, "insertSpaces": !self.state.hard_tabs}}),
         );
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(value)) = response.await else {

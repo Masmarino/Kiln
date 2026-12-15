@@ -191,7 +191,9 @@ impl Workspace {
             .unwrap_or_default();
         let text = tab.editor.read(cx).value();
         diagnostics.extend(self.breakpoint_marks(path, &text));
-        diagnostics.extend(self.security.read(cx).marks(path, &text));
+        if self.state.security_marks {
+            diagnostics.extend(self.security.read(cx).marks(path, &text));
+        }
         diagnostics.extend(self.lint_marks(path));
         tab.editor.update(cx, |editor, cx| {
             let text = editor.text().clone();

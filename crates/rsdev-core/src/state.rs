@@ -40,6 +40,28 @@ pub struct State {
     pub hide_sidebar: bool,
     /// Ne pas afficher les types inférés dans le code.
     pub hide_hints: bool,
+    /// Suivre le thème clair ou sombre du système (`light` ne sert alors que d'état de repli).
+    pub follow_system: bool,
+    /// La police du code, si elle n'est pas celle du thème.
+    pub font_family: Option<String>,
+    /// La taille de l'interface, si elle a été changée.
+    pub ui_font_size: Option<f32>,
+    pub tab_size: usize,
+    pub hard_tabs: bool,
+    pub soft_wrap: bool,
+    pub line_numbers: bool,
+    pub indent_guides: bool,
+    pub folding: bool,
+    pub show_whitespace: bool,
+    /// Analyser avec le linter pendant la frappe, après une pause de `lint_pause_ms`.
+    pub lint_on_type: bool,
+    pub lint_pause_ms: u32,
+    /// Proposer les outils de qualité et de sécurité qui manquent au projet.
+    pub suggest_tools: bool,
+    /// Analyser les dépendances et auditer le code à l'ouverture d'un projet.
+    pub security_scan_on_open: bool,
+    /// Souligner les constats de sécurité dans l'éditeur.
+    pub security_marks: bool,
     /// Les dossiers ouverts, le dernier en premier.
     pub recent: Vec<PathBuf>,
     /// Les projets ouverts, à rouvrir au prochain lancement, et celui qui était devant.
@@ -60,6 +82,21 @@ impl Default for State {
             autosave: false,
             hide_sidebar: false,
             hide_hints: false,
+            follow_system: false,
+            font_family: None,
+            ui_font_size: None,
+            tab_size: 4,
+            hard_tabs: false,
+            soft_wrap: false,
+            line_numbers: true,
+            indent_guides: true,
+            folding: true,
+            show_whitespace: false,
+            lint_on_type: true,
+            lint_pause_ms: 700,
+            suggest_tools: true,
+            security_scan_on_open: true,
+            security_marks: true,
             recent: Vec::new(),
             open: Vec::new(),
             open_active: 0,

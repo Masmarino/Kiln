@@ -327,121 +327,251 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-f12", ToggleTerminal, Some(CONTEXT)),
         KeyBinding::new("ctrl-`", ToggleTerminal, Some(CONTEXT)),
     ]);
-    cx.set_menus([
-        Menu::new("Kiln").items([MenuItem::action("Quitter Kiln", Quit)]),
+    cx.set_menus(menus());
+}
+
+/// La barre des menus : les actions rangées par usage, les rares dans des sous-menus.
+fn menus() -> Vec<Menu> {
+    fn a(name: &'static str, action: impl Action) -> MenuItem {
+        MenuItem::action(name, action)
+    }
+    let sub =
+        |name: &'static str, items: Vec<MenuItem>| MenuItem::submenu(Menu::new(name).items(items));
+    vec![
+        Menu::new("Kiln").items([
+            a("Réglages…", ShowSettings),
+            MenuItem::separator(),
+            MenuItem::os_submenu("Services", SystemMenuType::Services),
+            MenuItem::separator(),
+            a("Quitter Kiln", Quit),
+        ]),
         Menu::new("Fichier").items([
-            MenuItem::action("Ouvrir un dossier…", OpenFolder),
-            MenuItem::action("Ouvrir dans une nouvelle fenêtre…", NewWindow),
-            MenuItem::action("Nouveau fichier…", NewFile),
-            MenuItem::action("Renommer le fichier…", MoveFile),
-            MenuItem::action("Enregistrer", Save),
-            MenuItem::action("Historique local…", LocalHistory),
-            MenuItem::action("Nouveau brouillon…", NewScratch),
-            MenuItem::action("Réglages…", ShowSettings),
-            MenuItem::action("Fermer l'onglet", CloseTab),
+            a("Nouveau fichier…", NewFile),
+            a("Nouveau brouillon…", NewScratch),
+            MenuItem::separator(),
+            a("Ouvrir un dossier…", OpenFolder),
+            a("Ouvrir dans une nouvelle fenêtre…", NewWindow),
+            a("Fichiers récents…", RecentFiles),
+            a("Cloner un dépôt…", GitClone),
+            MenuItem::separator(),
+            a("Enregistrer", Save),
+            a("Tout enregistrer", SaveAll),
+            a("Enregistrement automatique", ToggleAutosave),
+            a("Renommer le fichier…", MoveFile),
+            a("Historique local…", LocalHistory),
+            MenuItem::separator(),
+            a("Fermer l'onglet", CloseTab),
+            a("Fermer les autres onglets", CloseOtherTabs),
+            a("Fermer tous les onglets", CloseAllTabs),
+            a("Rouvrir le dernier onglet fermé", ReopenTab),
+        ]),
+        Menu::new("Édition").items([
+            a("Commenter ou décommenter", ToggleComment),
+            a("Dupliquer la ligne", DuplicateLine),
+            a("Supprimer la ligne", DeleteLine),
+            a("Monter la ligne", MoveLineUp),
+            a("Descendre la ligne", MoveLineDown),
+            MenuItem::separator(),
+            a("Élargir la sélection", ExpandSelection),
+            a("Rétrécir la sélection", ShrinkSelection),
+            MenuItem::separator(),
+            a("Reformater", Format),
+            MenuItem::separator(),
+            a("Chercher dans le projet…", FindText),
+            a("Chercher dans tous les projets…", FindEverywhere),
+            a("Remplacer dans le projet…", ReplaceInFiles),
+            a("Trouver les TODO", FindTodos),
+        ]),
+        Menu::new("Affichage").items([
+            a("Projet", ToggleSidebar),
+            a("Sortie", TogglePanel),
+            a("Terminal", ToggleTerminal),
+            a("Problèmes", ToggleProblems),
+            MenuItem::separator(),
+            a("Commit et historique", ToggleCommit),
+            a("Dépôts des projets ouverts", ShowRepositories),
+            a("Services", ToggleServices),
+            a("Conteneurs Docker", ShowDocker),
+            a("Bases de données…", ShowPostgres),
+            a("Sécurité", ToggleSecurity),
+            a("Qualité", ToggleQuality),
+            a("Aperçu Markdown", TogglePreview),
+            MenuItem::separator(),
+            a("Séparer l'éditeur", SplitEditor),
+            a("Types inférés dans le code", ToggleHints),
+            a("Thème clair ou sombre", ToggleTheme),
+            MenuItem::separator(),
+            a("Agrandir le code", ZoomIn),
+            a("Réduire le code", ZoomOut),
+            a("Taille d'origine", ZoomReset),
         ]),
         Menu::new("Naviguer").items([
-            MenuItem::action("Chercher partout…", SearchEverywhere),
-            MenuItem::action("Fichiers récents…", RecentFiles),
-            MenuItem::action("Aller à la ligne…", GoToLine),
-            MenuItem::action("Aller au fichier…", FindFile),
-            MenuItem::action("Chercher dans le projet…", FindText),
-            MenuItem::action("Chercher dans tous les projets…", FindEverywhere),
-            MenuItem::action("Remplacer dans le projet…", ReplaceInFiles),
-            MenuItem::action("Aller au symbole…", FindSymbol),
-            MenuItem::action("Structure du fichier…", FileStructure),
-            MenuItem::action("Problèmes", ToggleProblems),
-            MenuItem::action("Retour", GoBack),
-            MenuItem::action("Avancer", GoForward),
+            a("Chercher partout…", SearchEverywhere),
+            a("Aller au fichier…", FindFile),
+            a("Aller au symbole…", FindSymbol),
+            a("Aller à la ligne…", GoToLine),
+            a("Structure du fichier…", FileStructure),
+            a("Fichier lié", OpenRelated),
+            MenuItem::separator(),
+            a("Retour", GoBack),
+            a("Avancer", GoForward),
+            a("Projet suivant", NextProject),
+            a("Projet précédent", PreviousProject),
+            MenuItem::separator(),
+            a("Problème suivant", NextProblem),
+            a("Problème précédent", PreviousProblem),
+            a("Poser ou retirer un marque-page", ToggleBookmark),
+            a("Marque-pages…", ShowBookmarks),
         ]),
         Menu::new("Code").items([
-            MenuItem::action("Actions rapides", CodeActions),
-            MenuItem::action("Renommer…", Rename),
-            MenuItem::action("Trouver les usages", FindUsages),
-            MenuItem::action("Implémentations", FindImplementations),
-            MenuItem::action("Aller au type", GoToType),
-            MenuItem::action("Qui appelle cette fonction", FindCallers),
-            MenuItem::action("Élargir la sélection", ExpandSelection),
-            MenuItem::action("Rétrécir la sélection", ShrinkSelection),
-            MenuItem::action("Reformater", Format),
-            MenuItem::action("Tout enregistrer", SaveAll),
+            a("Actions rapides", CodeActions),
+            a("Renommer…", Rename),
+            a("Paramètres de la fonction", ShowParameters),
+            MenuItem::separator(),
+            a("Trouver les usages", FindUsages),
+            a("Implémentations", FindImplementations),
+            a("Aller au type", GoToType),
+            a("Qui appelle cette fonction", FindCallers),
+            MenuItem::separator(),
+            sub(
+                "Qualité",
+                vec![
+                    a("Corriger le fichier", QualityFix),
+                    a("Analyser le fichier", QualityLint),
+                    a("Formater le projet", QualityFormatProject),
+                    a("Analyser le projet", QualityCheckProject),
+                    a("Corriger le projet", QualityFixProject),
+                    MenuItem::separator(),
+                    a("Formater à l'enregistrement", ToggleFormatOnSave),
+                    a("Corriger à l'enregistrement", ToggleFixOnSave),
+                    a("Analyser avec le linter", ToggleLint),
+                ],
+            ),
         ]),
         Menu::new("Git").items([
-            MenuItem::action("Commit et historique…", ToggleCommit),
-            MenuItem::action("Modification suivante", NextChange),
-            MenuItem::action("Modification précédente", PreviousChange),
-            MenuItem::action("Annuler la modification", RevertChange),
-            MenuItem::action("Historique du fichier", FileHistory),
-            MenuItem::action("Historique de la sélection", SelectionHistory),
-            MenuItem::action("Branches…", Branches),
-            MenuItem::action("Dépôts des projets ouverts", ShowRepositories),
-            MenuItem::action("Conteneurs Docker", ShowDocker),
-            MenuItem::action(
-                "Base de données (PostgreSQL, MySQL, SQL Server)…",
-                ShowPostgres,
+            a("Commit et historique…", ToggleCommit),
+            a("Branches…", Branches),
+            MenuItem::separator(),
+            sub(
+                "Synchroniser",
+                vec![
+                    a("Récupérer (fetch)", GitFetch),
+                    a("Mettre à jour (pull)", GitPull),
+                    a("Envoyer (push)", GitPush),
+                    a("Envoyer en forçant (avec protection)…", GitForcePush),
+                    MenuItem::separator(),
+                    a("Commits à envoyer", GitOutgoing),
+                    a("Commits à recevoir", GitIncoming),
+                ],
             ),
-            MenuItem::action("Récupérer (fetch)", GitFetch),
-            MenuItem::action("Mettre à jour (pull)", GitPull),
-            MenuItem::action("Envoyer (push)", GitPush),
-            MenuItem::action("Cloner un dépôt…", GitClone),
-            MenuItem::action("Fusionner une branche…", GitMerge),
-            MenuItem::action("Rejouer sur une branche (rebase)…", GitRebase),
-            MenuItem::action("Résoudre les conflits…", GitResolveConflicts),
-            MenuItem::action("Terminer la fusion ou le rebase", GitContinue),
-            MenuItem::action("Abandonner la fusion ou le rebase", GitAbortMerge),
-            MenuItem::action("Mettre de côté (stash)", GitStash),
-            MenuItem::action("Mettre de côté sous un nom…", GitStashNamed),
-            MenuItem::action("Reprendre une mise de côté…", GitStashApply),
-            MenuItem::action("Voir une mise de côté…", GitStashShow),
-            MenuItem::action("Supprimer une mise de côté…", GitStashDrop),
-            MenuItem::action("Défaire le dernier commit", GitUndoCommit),
-            MenuItem::action("Retrouver un état passé (reflog)…", GitReflog),
-            MenuItem::action("Restaurer ce fichier depuis un commit…", GitRestoreFile),
-            MenuItem::action("Comparer avec une branche…", GitCompare),
-            MenuItem::action("Comparer ce fichier avec une branche…", GitCompareFile),
-            MenuItem::action("Poser une étiquette…", GitTagCreate),
-            MenuItem::action("Supprimer une étiquette…", GitTagDelete),
-            MenuItem::action("Envoyer des étiquettes…", GitTagPush),
-            MenuItem::action("Supprimer une branche…", GitBranchDelete),
-            MenuItem::action("Renommer une branche…", GitBranchRename),
-            MenuItem::action("Envoyer en forçant (avec protection)…", GitForcePush),
-            MenuItem::action("Récupérer une branche distante…", GitCheckoutRemote),
-            MenuItem::action("Commits à envoyer", GitOutgoing),
-            MenuItem::action("Commits à recevoir", GitIncoming),
-            MenuItem::action("Ouvrir un arbre de travail…", GitWorktreeOpen),
-            MenuItem::action("Nouvel arbre de travail…", GitWorktreeAdd),
-            MenuItem::action("Retirer un arbre de travail…", GitWorktreeRemove),
-            MenuItem::action("Chercher un défaut (bisect)…", GitBisectStart),
-            MenuItem::action("Bisect : ce commit est bon", GitBisectGood),
-            MenuItem::action("Bisect : ce commit est mauvais", GitBisectBad),
-            MenuItem::action("Bisect : passer ce commit", GitBisectSkip),
-            MenuItem::action("Bisect : terminer", GitBisectEnd),
-            MenuItem::action("Reprendre (stash pop)", GitUnstash),
+            sub(
+                "Fusion et rebase",
+                vec![
+                    a("Fusionner une branche…", GitMerge),
+                    a("Rejouer sur une branche (rebase)…", GitRebase),
+                    MenuItem::separator(),
+                    a("Résoudre les conflits…", GitResolveConflicts),
+                    a("Terminer la fusion ou le rebase", GitContinue),
+                    a("Abandonner la fusion ou le rebase", GitAbortMerge),
+                ],
+            ),
+            sub(
+                "Branches",
+                vec![
+                    a("Récupérer une branche distante…", GitCheckoutRemote),
+                    a("Renommer une branche…", GitBranchRename),
+                    a("Supprimer une branche…", GitBranchDelete),
+                    MenuItem::separator(),
+                    a("Comparer avec une branche…", GitCompare),
+                    a("Comparer ce fichier avec une branche…", GitCompareFile),
+                ],
+            ),
+            sub(
+                "Mise de côté (stash)",
+                vec![
+                    a("Mettre de côté", GitStash),
+                    a("Mettre de côté sous un nom…", GitStashNamed),
+                    a("Reprendre une mise de côté…", GitStashApply),
+                    a("Voir une mise de côté…", GitStashShow),
+                    a("Supprimer une mise de côté…", GitStashDrop),
+                    a("Reprendre la dernière (stash pop)", GitUnstash),
+                ],
+            ),
+            sub(
+                "Étiquettes",
+                vec![
+                    a("Poser une étiquette…", GitTagCreate),
+                    a("Supprimer une étiquette…", GitTagDelete),
+                    a("Envoyer des étiquettes…", GitTagPush),
+                ],
+            ),
+            sub(
+                "Arbres de travail",
+                vec![
+                    a("Ouvrir un arbre de travail…", GitWorktreeOpen),
+                    a("Nouvel arbre de travail…", GitWorktreeAdd),
+                    a("Retirer un arbre de travail…", GitWorktreeRemove),
+                ],
+            ),
+            sub(
+                "Chercher un défaut (bisect)",
+                vec![
+                    a("Commencer…", GitBisectStart),
+                    a("Ce commit est bon", GitBisectGood),
+                    a("Ce commit est mauvais", GitBisectBad),
+                    a("Passer ce commit", GitBisectSkip),
+                    a("Terminer", GitBisectEnd),
+                ],
+            ),
+            MenuItem::separator(),
+            a("Historique du fichier", FileHistory),
+            a("Historique de la sélection", SelectionHistory),
+            a("Restaurer ce fichier depuis un commit…", GitRestoreFile),
+            a("Retrouver un état passé (reflog)…", GitReflog),
+            a("Défaire le dernier commit", GitUndoCommit),
+            MenuItem::separator(),
+            a("Modification suivante", NextChange),
+            a("Modification précédente", PreviousChange),
+            a("Annuler la modification", RevertChange),
+        ]),
+        Menu::new("Sécurité").items([
+            a("Panneau Sécurité", ToggleSecurity),
+            MenuItem::separator(),
+            a("Réanalyser le projet", SecurityRescan),
+            a("Chercher les failles connues", SecurityVulnerabilities),
+            a("Chercher les mises à jour", SecurityUpdates),
+            a(
+                "Chercher les secrets dans l'historique Git",
+                SecurityHistory,
+            ),
+            MenuItem::separator(),
+            a("Copier le rapport", SecurityReport),
+            a("Exporter le SBOM (CycloneDX)", SecuritySbom),
+            a("Exporter en SARIF", SecuritySarif),
+            a("Écrire les licences tierces", SecurityNotices),
         ]),
         Menu::new("Exécuter").items([
-            MenuItem::action("Lancer", RunFirst),
-            MenuItem::action("Choisir la commande…", ChooseTask),
-            MenuItem::action("Sécurité", ToggleSecurity),
-            MenuItem::action("Qualité", ToggleQuality),
-            MenuItem::action("Qualité : corriger le fichier", QualityFix),
-            MenuItem::action("Qualité : formater le projet", QualityFormatProject),
-            MenuItem::action("Qualité : analyser le projet", QualityCheckProject),
-            MenuItem::action("Sécurité : exporter le SBOM", SecuritySbom),
-            MenuItem::action("Sécurité : exporter en SARIF", SecuritySarif),
-            MenuItem::action("Sécurité : licences tierces", SecurityNotices),
-            MenuItem::action("Envoyer la requête HTTP", SendRequest),
-            MenuItem::action("Déboguer", StartDebug),
-            MenuItem::action("Point d'arrêt", ToggleBreakpoint),
-            MenuItem::action("Condition du point d'arrêt…", BreakpointCondition),
-            MenuItem::action("Continuer", Resume),
-            MenuItem::action("Pas", StepOver),
-            MenuItem::action("Entrer", StepInto),
-            MenuItem::action("Sortir", StepOut),
-            MenuItem::action("Arrêter le débogage", StopDebug),
-            MenuItem::action("Afficher la sortie", TogglePanel),
-            MenuItem::action("Terminal", ToggleTerminal),
+            a("Lancer", RunFirst),
+            a("Choisir la commande…", ChooseTask),
+            a("Lancer les tests", RunTests),
+            a("Lancer le test sous le curseur", RunTestAtCursor),
+            a("Envoyer la requête HTTP", SendRequest),
+            MenuItem::separator(),
+            a("Déboguer", StartDebug),
+            a("Point d'arrêt", ToggleBreakpoint),
+            a("Condition du point d'arrêt…", BreakpointCondition),
+            sub(
+                "Pas à pas",
+                vec![
+                    a("Continuer", Resume),
+                    a("Pas", StepOver),
+                    a("Entrer", StepInto),
+                    a("Sortir", StepOut),
+                    a("Arrêter le débogage", StopDebug),
+                ],
+            ),
         ]),
-    ]);
+    ]
 }
 
 struct OpenTab {
@@ -526,6 +656,9 @@ pub struct Workspace {
     /// Les expressions suivies pendant le débogage.
     watches: Vec<String>,
     watch: Entity<InputState>,
+    /// La page Réglages : la catégorie affichée et le champ de recherche.
+    settings_category: rsdev_core::settings::Category,
+    settings_search: Entity<InputState>,
     symbols: Task<()>,
     git_choice: Option<gitmore::GitChoice>,
     git_ask: Option<gitmore::GitAsk>,
@@ -597,7 +730,20 @@ impl Workspace {
         let docker = cx.new(|_| Docker::default());
         let services = cx.new(|cx| Services::new(window, cx));
         let watch = cx.new(|cx| InputState::new(window, cx).placeholder("Suivre une expression…"));
+        let settings_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Chercher un réglage…"));
         let subscriptions = vec![
+            // Le thème du système change : on le suit si c'est le réglage choisi.
+            cx.observe_window_appearance(window, |this, window, cx| {
+                if this.state.follow_system {
+                    this.apply_theme(window, cx);
+                }
+            }),
+            cx.subscribe_in(&settings_search, window, |_, _, event, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }),
             cx.subscribe_in(&docker, window, |this, _, event, _, cx| match event {
                 DockerEvent::Logs(task) => this.run_task(task.clone(), cx),
             }),
@@ -703,6 +849,8 @@ impl Workspace {
             viewer: None,
             watches: Vec::new(),
             watch,
+            settings_category: rsdev_core::settings::Category::Appearance,
+            settings_search,
             symbols: Task::ready(()),
             git_choice: None,
             git_ask: None,
@@ -788,13 +936,18 @@ impl Workspace {
             .update(cx, |services, _| services.set_project(root.clone()));
         self.tests
             .update(cx, |tests, _| tests.set_project(root.clone()));
+        let (scan, suggest) = (self.state.security_scan_on_open, self.state.suggest_tools);
         self.security.update(cx, |security, cx| {
             security.set_project(root.clone());
-            security.open(cx);
+            if scan {
+                security.open(cx);
+            }
         });
         self.quality_view.update(cx, |quality, cx| {
             quality.set_project(root.clone());
-            quality.open(cx);
+            if suggest {
+                quality.open(cx);
+            }
         });
         self.replace
             .update(cx, |view, _| view.set_project(root.clone()));
@@ -996,10 +1149,13 @@ impl Workspace {
         let editor = cx.new(|cx| {
             EditorState::new(window, cx)
                 .language(language_for(document.path()))
-                .line_number(true)
+                .line_number(self.state.line_numbers)
                 .searchable(true)
-                .folding(true)
-                .indent_guides(true)
+                .folding(self.state.folding)
+                .indent_guides(self.state.indent_guides)
+                .soft_wrap(self.state.soft_wrap)
+                .show_whitespaces(self.state.show_whitespace)
+                .tab_size(self.tab_size())
                 .default_value(document.saved_text().to_owned())
         });
         let changes = cx.subscribe_in(

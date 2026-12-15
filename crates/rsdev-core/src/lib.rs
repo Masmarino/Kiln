@@ -30,6 +30,7 @@ pub mod search;
 pub mod security;
 pub mod selection;
 pub mod services;
+pub mod settings;
 pub mod setup;
 pub mod state;
 pub mod task;

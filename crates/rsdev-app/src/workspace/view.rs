@@ -199,9 +199,6 @@ impl Workspace {
             .items_center()
             .justify_between()
             .py_2()
-            .bg(cx.theme().sidebar)
-            .border_r_1()
-            .border_color(cx.theme().border)
             .child(
                 v_flex()
                     .gap_1()
@@ -769,7 +766,8 @@ impl Render for Workspace {
 
         let root = v_flex()
             .size_full()
-            .bg(cx.theme().background)
+            // Le châssis : plus sombre que le travail, qui flotte dessus dans une carte arrondie.
+            .bg(cx.theme().title_bar)
             .text_color(cx.theme().foreground)
             .key_context(CONTEXT)
             .track_focus(&self.focus)
@@ -781,8 +779,22 @@ impl Render for Workspace {
                 h_flex()
                     .flex_1()
                     .min_h_0()
+                    .pr(px(8.))
+                    .pb(px(8.))
+                    .gap(px(4.))
                     .child(self.render_stripe(cx))
-                    .child(div().flex_1().min_w_0().h_full().child(body)),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .rounded(px(12.))
+                            .overflow_hidden()
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .bg(cx.theme().background)
+                            .child(body),
+                    ),
             )
             .child(self.render_status(cx))
             .children(self.palette.as_ref().map(|(palette, _)| {
