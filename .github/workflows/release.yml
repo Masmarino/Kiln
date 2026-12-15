@@ -1,0 +1,49 @@
+# Publie une version : `git tag v0.2.0 && git push origin v0.2.0`. Construit Kiln.app (macOS, Apple Silicon), l'archive
+# avec son empreinte SHA-256 et la joint à une publication GitHub. L'application n'est pas signée ni notarisée.
+name: Publication
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: Kiln.app (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write # créer la publication et y joindre les fichiers
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Tests
+        run: cargo test --workspace --locked
+      - name: Construire Kiln.app
+        run: sh scripts/bundle.sh --release --locked
+      - name: Archiver
+        run: |
+          cd target
+          ditto -c -k --keepParent Kiln.app "Kiln-${GITHUB_REF_NAME}-macos-arm64.zip"
+          shasum -a 256 "Kiln-${GITHUB_REF_NAME}-macos-arm64.zip" > "Kiln-${GITHUB_REF_NAME}-macos-arm64.zip.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kiln-macos-arm64
+          path: |
+            target/Kiln-*.zip
+            target/Kiln-*.sha256
+      - name: Publier
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" target/Kiln-*.zip target/Kiln-*.sha256 \
+            --repo "$GITHUB_REPOSITORY" --title "Kiln $GITHUB_REF_NAME" --generate-notes

@@ -329,6 +329,8 @@ par Internet ne partent que sur un clic, et leur bouton dit ce qu'il envoie.
   version, rien d'autre) ; sans lui, aucun accès réseau. La liste `.kiln/security-ignore.json` est respectée.
   Exemple GitHub Actions : `kiln-audit --format sarif --output kiln.sarif --fail-on high`, puis
   `github/codeql-action/upload-sarif`.
+  `--baseline` écarte d'un coup ce qui échouerait au seuil choisi en l'écrivant dans `.kiln/security-ignore.json` : à relire
+  et à versionner, puis seul un nouveau constat fait échouer la CI. C'est ainsi qu'on adopte l'audit sur un projet existant.
 - **« Mettre à jour » garde l'épinglage** : un paquet npm déclaré en version exacte (`"lodash": "4.17.15"`) est mis à jour
   avec `--save-exact`, sans quoi npm écrirait `^4.18.1` et desserrerait la contrainte.
 - Les extraits de secrets sont masqués partout (`"AK…"`) : ni le panneau ni le rapport ne répètent la valeur.
@@ -338,6 +340,26 @@ par Internet ne partent que sur un clic, et leur bouton dit ce qu'il envoie.
   tromper dans les deux sens. Elle ne remplace ni un audit ni un outil comme Semgrep ou Trivy. Les dépendances sans
   version exacte (`requirements.txt` non épinglé, Maven sans version) ne sont pas vérifiées. L'API d'OSV.dev et les
   registres répondent à des essais réels (`RSDEV_TEST_NET=1`) ; sans cette variable, les tests n'ouvrent aucune connexion.
+
+## Pipeline GitHub
+
+Les workflows sont dans `.github/` ; chaque action y est épinglée sur un commit précis, que Dependabot tient à jour.
+
+| Workflow | Quand | Ce qu'il fait |
+|---|---|---|
+| `CI` | push sur `main`, demandes de fusion | `cargo fmt --check`, clippy avec `-D warnings`, `cargo test --workspace` (macOS : GPUI ne se construit pas ailleurs) |
+| `Sécurité` | idem, et chaque lundi | `cargo audit` (RustSec) ; `kiln-audit --online --history` sur Kiln lui-même : code, secrets dans le code et l'historique Git, Dockerfile, workflows, licences, failles OSV. Rapport dans le résumé du job, SARIF en artefact, échec à partir de « haute » |
+| `CodeQL` | push, demandes de fusion, chaque mardi | Rust et GitHub Actions. Ignoré sur un dépôt privé (il demande GitHub Advanced Security), actif dès que le dépôt est public |
+| `Revue des dépendances` | demandes de fusion | Refuse une faille haute ou une licence GPL/AGPL ajoutée. Même condition que CodeQL |
+| `Publication` | tag `v*` | Construit `Kiln.app`, l'archive avec son SHA-256 et la joint à une publication GitHub (non signée) |
+
+Dependabot (`dependabot.yml`) ouvre chaque lundi au plus une demande par groupe pour Cargo (GPUI et ses composants ensemble,
+le reste en mises à jour mineures et correctifs) et pour GitHub Actions. La ligne de base de `kiln-audit` pour Kiln est
+`.kiln/security-ignore.json` : des exemples d'identifiants dans la documentation et les tests, des clés AWS d'exemple et le
+`eval` voulu de l'adaptateur de débogage Python.
+
+Les minutes macOS d'un dépôt privé comptent dix fois : l'exécution est annulée quand une plus récente la remplace, et
+`CI` ignore les changements qui ne touchent que de la documentation.
 
 ## Langages
 

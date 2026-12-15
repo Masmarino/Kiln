@@ -1,0 +1,38 @@
+# Mises à jour des dépendances : une demande de fusion par semaine et par groupe, pour ne pas inonder le dépôt.
+# Les failles de sécurité ont leurs propres demandes, hors de ce calendrier.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Paris
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "deps"
+    labels: [dependencies]
+    groups:
+      # GPUI et ses composants avancent ensemble : les mettre à jour séparément casse la compilation.
+      gpui:
+        patterns: ["gpui*"]
+      minor-and-patch:
+        patterns: ["*"]
+        exclude-patterns: ["gpui*"]
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Paris
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "ci"
+    labels: [dependencies, ci]
+    groups:
+      actions:
+        patterns: ["*"]

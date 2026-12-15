@@ -27,7 +27,19 @@ pub struct Options {
     pub online: bool,
     /// Chercher des secrets dans l'historique Git.
     pub history: bool,
+    /// Écarter tout ce qui est trouvé maintenant (dans `.kiln/security-ignore.json`) : seul le nouveau comptera.
+    pub baseline: bool,
     pub help: bool,
+}
+
+impl Options {
+    #[cfg(test)]
+    fn from_root(root: &std::path::Path) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            ..Self::default()
+        }
+    }
 }
 
 impl Default for Options {
@@ -39,6 +51,7 @@ impl Default for Options {
             fail_on: Some(Severity::High),
             online: false,
             history: false,
+            baseline: false,
             help: false,
         }
     }
@@ -56,6 +69,9 @@ Options :
   --online                         Chercher les failles connues des dépendances sur api.osv.dev
                                    (envoie le nom, l'écosystème et la version, rien d'autre)
   --history                        Chercher des secrets dans l'historique Git
+  --baseline                       Écarter ce qui échouerait maintenant au seuil de --fail-on (tout, avec none) en
+                                   l'écrivant dans .kiln/security-ignore.json : à relire et à versionner, puis
+                                   seul le nouveau fera échouer la CI
   -h, --help                       Cette aide
 
 Les constats écartés dans .kiln/security-ignore.json ne comptent pas.
@@ -91,6 +107,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String>
             "-h" | "--help" => options.help = true,
             "--online" => options.online = true,
             "--history" => options.history = true,
+            "--baseline" => options.baseline = true,
             "--format" => {
                 options.format = match value("--format")?.as_str() {
                     "texte" | "text" => Format::Text,
@@ -182,6 +199,29 @@ pub fn run(options: &Options) -> Result<Outcome, String> {
         vulnerabilities = osv::scan(&dependencies)?;
         vulnerabilities.retain(|v| !ignored.contains(&super::ignore::vulnerability_key(v)));
     }
+    // Sans seuil (`none`), tout compte ; sinon, ce qui est au moins aussi grave que lui.
+    let blocking = |s: Severity| options.fail_on.is_none_or(|limit| s <= limit);
+    if options.baseline {
+        let mut ignored = ignored;
+        let before = ignored.len();
+        for finding in findings.iter().filter(|f| blocking(f.severity)) {
+            ignored.add(super::ignore::finding_key(finding));
+        }
+        for vulnerability in vulnerabilities.iter().filter(|v| blocking(v.severity)) {
+            ignored.add(super::ignore::vulnerability_key(vulnerability));
+        }
+        ignored.save(root)?;
+        return Ok(Outcome {
+            text: String::new(),
+            code: 0,
+            summary: format!(
+                "ligne de base : {} entrée(s) ajoutée(s) à {} ({} au total) — à relire puis à versionner",
+                ignored.len() - before,
+                super::ignore::path(root).display(),
+                ignored.len()
+            ),
+        });
+    }
     let name = root
         .canonicalize()
         .ok()
@@ -192,12 +232,15 @@ pub fn run(options: &Options) -> Result<Outcome, String> {
         Format::Markdown => report(&name, &dependencies, &vulnerabilities, &[], &findings),
         Format::Sarif => sarif::sarif(&findings, &vulnerabilities),
     };
-    let blocking = |s: Severity| options.fail_on.is_some_and(|limit| s <= limit);
-    let failing = findings.iter().filter(|f| blocking(f.severity)).count()
-        + vulnerabilities
-            .iter()
-            .filter(|v| blocking(v.severity))
-            .count();
+    let failing = if options.fail_on.is_none() {
+        0
+    } else {
+        findings.iter().filter(|f| blocking(f.severity)).count()
+            + vulnerabilities
+                .iter()
+                .filter(|v| blocking(v.severity))
+                .count()
+    };
     let read = licenses::scan(root, &dependencies).len();
     let summary = format!(
         "{} dépendance(s) dont {read} licence(s) lue(s), {} constat(s), {} faille(s){} · {failing} au-delà du seuil",
@@ -304,6 +347,49 @@ mod tests {
         let outcome = run(&all).unwrap();
         assert_eq!(outcome.code, 0, "{}", outcome.text);
         assert!(outcome.text.is_empty());
+    }
+
+    #[test]
+    fn a_baseline_sets_aside_what_exists_and_only_new_findings_fail_afterwards() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("Dockerfile"), "FROM node:latest\nUSER root\n").unwrap();
+        assert_eq!(run(&Options::from_root(root)).unwrap().code, 1);
+        let baseline = run(&Options {
+            baseline: true,
+            ..Options::from_root(root)
+        })
+        .unwrap();
+        assert_eq!(baseline.code, 0);
+        assert!(
+            baseline.summary.contains("ligne de base"),
+            "{}",
+            baseline.summary
+        );
+        assert!(super::super::ignore::path(root).is_file());
+        assert_eq!(
+            run(&Options::from_root(root)).unwrap().code,
+            0,
+            "l'existant ne compte plus"
+        );
+        // Un nouveau défaut, ailleurs : lui fait échouer.
+        fs::create_dir(root.join("api")).unwrap();
+        fs::write(
+            root.join("api/Dockerfile"),
+            "FROM python:latest\nUSER root\n",
+        )
+        .unwrap();
+        let after = run(&Options::from_root(root)).unwrap();
+        assert_eq!(after.code, 1, "{}", after.text);
+        assert!(after.text.contains("api/Dockerfile"), "{}", after.text);
+        // Refaire la ligne de base n'ajoute que le nouveau.
+        let again = run(&Options {
+            baseline: true,
+            ..Options::from_root(root)
+        })
+        .unwrap();
+        assert_eq!(again.code, 0);
+        assert_eq!(run(&Options::from_root(root)).unwrap().code, 0);
     }
 
     #[test]
