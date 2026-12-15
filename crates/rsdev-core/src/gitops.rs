@@ -991,14 +991,20 @@ mod tests {
         bisect_start(&root, "HEAD", &good).unwrap();
         // Au milieu : « neutre » ou « casse » ; on répond selon le contenu.
         let mut verdict = String::new();
+        let mut trace = Vec::new();
         for _ in 0..4 {
-            let bad = fs::read_to_string(root.join("a")).unwrap() == "cassé\n";
+            let content = fs::read_to_string(root.join("a")).unwrap();
+            let bad = content == "cassé\n";
             verdict = bisect_mark(&root, if bad { "bad" } else { "good" }).unwrap();
+            trace.push(format!(
+                "{content:?} -> {} : {verdict}",
+                if bad { "bad" } else { "good" }
+            ));
             if verdict.starts_with("Premier commit") {
                 break;
             }
         }
-        assert!(verdict.contains("casse"), "{verdict}");
+        assert!(verdict.contains("casse"), "{verdict}\n{}", trace.join("\n"));
         bisect_end(&root).unwrap();
         assert!(!bisecting(&root));
     }
