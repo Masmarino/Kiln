@@ -18,6 +18,7 @@ mod terminal;
 mod tests_view;
 mod tray;
 mod tree;
+mod widgets;
 mod workspace;
 
 use std::path::PathBuf;

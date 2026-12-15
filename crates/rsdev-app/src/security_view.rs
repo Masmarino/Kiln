@@ -848,7 +848,6 @@ impl Render for Security {
         let tabs = h_flex()
             .flex_shrink_0()
             .px_2()
-            .gap_1()
             .border_b_1()
             .border_color(cx.theme().border)
             .children(
@@ -868,11 +867,7 @@ impl Render for Security {
                         Some(n) => format!("{label} ({n})"),
                         None => label.to_owned(),
                     };
-                    Button::new(("sec-tab", ix))
-                        .label(text)
-                        .xsmall()
-                        .ghost()
-                        .selected(self.tab == tab)
+                    crate::widgets::section_tab(("sec-tab", ix), text, self.tab == tab, cx)
                         .on_click(cx.listener(move |this, _, _, cx| this.set_tab(tab, cx)))
                 }),
             );

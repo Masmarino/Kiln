@@ -836,25 +836,22 @@ impl Render for CommitView {
             .child(
                 h_flex()
                     .px_2()
-                    .py_1()
                     .justify_between()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
                     .child(
                         h_flex()
-                            .gap_1()
                             .child(
-                                Button::new("show-changes")
-                                    .label(format!("Changements ({})", self.files.len()))
-                                    .xsmall()
-                                    .when(history, |b| b.ghost())
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.show_history(false, cx)),
-                                    ),
+                                crate::widgets::section_tab(
+                                    "show-changes",
+                                    format!("Changements ({})", self.files.len()),
+                                    !history,
+                                    cx,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| this.show_history(false, cx))),
                             )
                             .child(
-                                Button::new("show-history")
-                                    .label("Historique")
-                                    .xsmall()
-                                    .when(!history, |b| b.ghost())
+                                crate::widgets::section_tab("show-history", "Historique", history, cx)
                                     .on_click(
                                         cx.listener(|this, _, _, cx| this.show_history(true, cx)),
                                     ),

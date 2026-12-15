@@ -342,17 +342,42 @@ impl Workspace {
     }
 
     fn render_header(title: impl Into<SharedString>, cx: &App) -> Div {
+        let title: SharedString = title.into();
+        let glyph = match title.as_ref() {
+            "Projet" => "folder",
+            "Exécution" => "play",
+            "Tests" => "flask-conical",
+            "Sécurité" => "shield-check",
+            "Qualité" => "wand-sparkles",
+            "Remplacer" => "replace",
+            "Docker" => "container",
+            "Dépôts" => "git-branch",
+            "Services" => "server",
+            "Terminal" => "terminal",
+            "Problèmes" => "circle-alert",
+            "Débogueur" => "bug",
+            _ => "panel-bottom",
+        };
         h_flex()
             .flex_shrink_0()
-            .h(px(32.))
+            .h(px(34.))
             .px_3()
+            .gap_2()
+            .items_center()
             .justify_between()
+            .bg(cx.theme().tab_bar)
             .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(cx.theme().foreground)
-                    .child(title.into()),
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(icon(glyph).small().text_color(cx.theme().primary))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(cx.theme().foreground)
+                            .child(title),
+                    ),
             )
     }
 
