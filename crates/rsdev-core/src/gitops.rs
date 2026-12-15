@@ -1004,7 +1004,13 @@ mod tests {
                 break;
             }
         }
-        assert!(verdict.contains("casse"), "{verdict}\n{}", trace.join("\n"));
+        let log = run(&root, &["bisect", "log"]).unwrap_or_default();
+        let version = run(&root, &["--version"]).unwrap_or_default();
+        assert!(
+            verdict.contains("casse"),
+            "{verdict}\n{}\n--- {version}--- bisect log\n{log}",
+            trace.join("\n")
+        );
         bisect_end(&root).unwrap();
         assert!(!bisecting(&root));
     }
