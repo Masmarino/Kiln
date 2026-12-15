@@ -84,8 +84,7 @@ mod mac {
                     };
                     self.icon = TrayIconBuilder::new()
                         .with_menu(Box::new(menu))
-                        .with_icon(image)
-                        .with_icon_as_template(true)
+                        .with_icon_templated(image)
                         .with_tooltip("Kiln : services")
                         .build()
                         .ok();

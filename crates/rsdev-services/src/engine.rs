@@ -136,7 +136,8 @@ pub struct Engine {
     handles: HashMap<Uuid, RunningHandle>,
     event_tx: mpsc::Sender<Event>,
     event_rx: mpsc::Receiver<Event>,
-    sys: sysinfo::System,
+    /// `None` when sysinfo cannot initialise (sysinfo 0.40+ reports it): sampling and process checks are then skipped.
+    sys: Option<sysinfo::System>,
     /// Reused across sample_resource_usage calls instead of allocating fresh each time.
     children_scratch: HashMap<sysinfo::Pid, Vec<sysinfo::Pid>>,
     stack_scratch: Vec<sysinfo::Pid>,
@@ -244,7 +245,7 @@ impl Engine {
             handles: HashMap::new(),
             event_tx,
             event_rx,
-            sys: sysinfo::System::new(),
+            sys: sysinfo::System::new().ok(),
             children_scratch: HashMap::new(),
             stack_scratch: Vec::new(),
             visited_scratch: std::collections::HashSet::new(),
@@ -349,12 +350,13 @@ impl Engine {
 
     fn process_started_at(&mut self, pid: i32) -> Option<u64> {
         let pid = sysinfo::Pid::from_u32(u32::try_from(pid).ok()?);
-        self.sys.refresh_processes_specifics(
+        let sys = self.sys.as_mut()?;
+        sys.refresh_processes_specifics(
             sysinfo::ProcessesToUpdate::Some(&[pid]),
             true,
             sysinfo::ProcessRefreshKind::nothing(),
         );
-        self.sys.process(pid).map(|p| p.start_time())
+        sys.process(pid).map(|p| p.start_time())
     }
 
     /// Publie les groupes de process en cours quand ils changent (pid connu une fois lance).
@@ -600,17 +602,21 @@ impl Engine {
             return;
         }
         // Whole table needed for the parent/child tree — real memory lives in subprocesses.
-        self.sys.refresh_processes_specifics(
+        let Some(sys) = self.sys.as_mut() else {
+            return;
+        };
+        sys.refresh_processes_specifics(
             sysinfo::ProcessesToUpdate::All,
             true,
             sysinfo::ProcessRefreshKind::nothing()
                 .with_cpu()
                 .with_memory(),
         );
+        let sys = &*sys;
 
         let mut children = std::mem::take(&mut self.children_scratch);
         children.clear();
-        for (pid, process) in self.sys.processes() {
+        for (pid, process) in sys.processes() {
             if let Some(parent) = process.parent() {
                 children.entry(parent).or_default().push(*pid);
             }
@@ -622,7 +628,7 @@ impl Engine {
                 continue;
             };
             let root = sysinfo::Pid::from_u32(root as u32);
-            if self.sys.process(root).is_none() {
+            if sys.process(root).is_none() {
                 continue;
             }
             let mut cpu = 0.0f32;
@@ -634,7 +640,7 @@ impl Engine {
                 if !self.visited_scratch.insert(pid) {
                     continue;
                 }
-                if let Some(process) = self.sys.process(pid) {
+                if let Some(process) = sys.process(pid) {
                     cpu += process.cpu_usage();
                     mem_bytes += process.memory();
                 }
@@ -847,15 +853,17 @@ impl Engine {
             return false;
         };
         let pid = sysinfo::Pid::from_u32(raw);
-        self.sys.refresh_processes_specifics(
+        let Some(sys) = self.sys.as_mut() else {
+            return false;
+        };
+        sys.refresh_processes_specifics(
             sysinfo::ProcessesToUpdate::Some(&[pid]),
             true,
             sysinfo::ProcessRefreshKind::nothing().with_exe(sysinfo::UpdateKind::Always),
         );
         let shell = crate::process_manager::login_shell();
         let shell_name = Path::new(&shell).file_name();
-        self.sys
-            .process(pid)
+        sys.process(pid)
             .and_then(|p| p.exe())
             .is_some_and(|exe| shell_name.is_some() && exe.file_name() == shell_name)
     }
