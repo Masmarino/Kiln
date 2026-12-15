@@ -572,14 +572,25 @@ pub fn bisect_end(top: &Path) -> Result<String, String> {
     run(top, &["bisect", "reset"]).map(|_| "Recherche terminée, retour sur la branche".to_owned())
 }
 
+/// Le coupable d'après le journal de `git bisect`. Git l'écrit `# first bad commit: [hash] sujet`, et depuis la 2.56
+/// `# first 'bad' commit: [hash] sujet` (avec les termes choisis, il y a d'autres mots) : on ne retient que la forme
+/// « # first … commit: [hash] sujet ».
+fn culprit(log: &str) -> Option<(&str, &str)> {
+    log.lines().find_map(|line| {
+        let rest = line.strip_prefix("# first ")?;
+        let (_, after) = rest.split_once("commit: [")?;
+        Some(
+            after
+                .split_once("] ")
+                .unwrap_or((after.trim_end_matches(']'), "")),
+        )
+    })
+}
+
 /// Où en est la recherche : le commit à essayer, ou le coupable.
 fn bisect_state(top: &Path) -> Result<String, String> {
     let log = run(top, &["bisect", "log"])?;
-    if let Some(line) = log
-        .lines()
-        .find_map(|l| l.strip_prefix("# first bad commit: ["))
-    {
-        let (hash, subject) = line.split_once("] ").unwrap_or((line, ""));
+    if let Some((hash, subject)) = culprit(&log) {
         let short = hash.get(..7).unwrap_or(hash);
         return Ok(format!("Premier commit défectueux : {short} {subject}"));
     }
@@ -1004,15 +1015,23 @@ mod tests {
                 break;
             }
         }
-        let log = run(&root, &["bisect", "log"]).unwrap_or_default();
-        let version = run(&root, &["--version"]).unwrap_or_default();
-        assert!(
-            verdict.contains("casse"),
-            "{verdict}\n{}\n--- {version}--- bisect log\n{log}",
-            trace.join("\n")
-        );
+        assert!(verdict.contains("casse"), "{verdict}\n{}", trace.join("\n"));
         bisect_end(&root).unwrap();
         assert!(!bisecting(&root));
+    }
+
+    #[test]
+    fn the_culprit_is_read_from_both_spellings_of_the_bisect_log() {
+        let old = "# bad: [aaa] x\n# first bad commit: [626783eeb405151f43052a97956f0e4a0a3b1a68] casse\n";
+        let new = "# bad: [aaa] x\n# first 'bad' commit: [626783eeb405151f43052a97956f0e4a0a3b1a68] casse\n";
+        for log in [old, new] {
+            assert_eq!(
+                culprit(log),
+                Some(("626783eeb405151f43052a97956f0e4a0a3b1a68", "casse")),
+                "{log}"
+            );
+        }
+        assert_eq!(culprit("# bad: [aaa] x\n# good: [bbb] y\n"), None);
     }
 
     #[test]
