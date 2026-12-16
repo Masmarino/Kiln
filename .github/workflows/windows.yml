@@ -1,0 +1,64 @@
+# L'installeur Windows, et les tests sous Windows, sur votre PC (scripts/installer-runner.ps1) : aucune minute facturée.
+# Seulement à la demande : `gh workflow run windows.yml`, PC allumé et session ouverte.
+# Puis, sur le Mac : `gh run download <numéro> -n kiln-windows -D target/windows` avant scripts/release.sh.
+name: Windows
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  AWS_LC_SYS_PREBUILT_NASM: "1"
+
+defaults:
+  run:
+    shell: powershell -NoProfile -ExecutionPolicy RemoteSigned -File {0}
+
+jobs:
+  installer:
+    name: Installeur
+    runs-on: [self-hosted, Windows, kiln-windows]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Construire
+        run: |
+          $env:CARGO_TARGET_DIR = "$env:LOCALAPPDATA\kiln-ci"
+          .\scripts\package-windows.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kiln-windows
+          path: target/windows/*
+          retention-days: 3
+
+  tests:
+    name: Tests
+    # Après l'installeur : un test qui échoue ne prive pas du paquet.
+    needs: installer
+    runs-on: [self-hosted, Windows, kiln-windows]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tests
+        env:
+          KILN_SANS_DEBOGAGE: "1"
+          # Git pour Windows convertit les fins de ligne : les essais comparent des contenus au caractère près.
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: "false"
+        run: |
+          $env:CARGO_TARGET_DIR = "$env:LOCALAPPDATA\kiln-ci-tests"
+          cargo test --workspace --locked --no-fail-fast
+          exit $LASTEXITCODE

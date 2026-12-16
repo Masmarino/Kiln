@@ -1,0 +1,43 @@
+# L'installeur Windows de Kiln : repris de celui de SkollN. Espace de travail à part : il prend Gabarit, donc `gpui-pre`,
+# que l'application ne mêle pas au `gpui` de `gpui-kit`.
+[workspace]
+
+[package]
+name = "kiln-installation"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+description = "L'installeur de Kiln pour Windows : une petite application GPUI aux composants de Gabarit, qui porte le .msi et le pilote par Windows Installer."
+publish = false
+
+[dependencies]
+gabarit-gpui = { git = "https://github.com/Masmarino/Gabarit", rev = "6f05b7cec50afc6566aba41e3ba52c5b23ce538b" }
+# GPUI, à la même version exacte que Gabarit. `windows-manifest` pose le manifeste Windows : jamais de droits
+# d'administrateur, net sur chaque écran.
+gpui = { package = "gpui-pre", version = "=0.3.12" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["font-kit"] }
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+
+[features]
+# Les écrans d'essai dessinés en image (`--ecran accueil --capture accueil.png`, Mac et Linux).
+captures = ["gpui/test-support", "gpui_platform/test-support", "dep:image"]
+
+[target.'cfg(windows)'.dependencies]
+sha2 = "0.11.1"
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_System_ApplicationInstallationAndServicing",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[lints.clippy]
+type_complexity = "allow"

@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Installeur Windows de Kiln (WiX 3.14), appelé par scripts/package-windows.ps1. Il installe pour l'utilisateur
+     courant, sans droits d'administrateur ; un numéro plus grand (ou égal) remplace le précédent. Le dossier
+     (INSTALLDIR) est retenu dans le registre : une mise à jour reste où Kiln est. L'installeur
+     (packaging\windows\installation) porte ce .msi. Essai=oui : un produit à part, pour essayer sans toucher au
+     vrai. -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <?if $(var.Essai) = oui ?>
+    <?define Nom = "Kiln Essai" ?>
+    <?define Dossier = "KilnEssai" ?>
+    <?define CodeMiseAJour = "91D4E6B2-3A57-4C1F-B8E0-5F2A7C9D4E13" ?>
+    <?define GuidProgramme = "5E2B8A14-7C39-4D06-A2F5-8B1E3C6D9A40" ?>
+    <?define GuidRaccourci = "A7C4F2D9-1E68-4B3A-95D0-2F8B6E4C1A77" ?>
+    <?define GuidBureau = "C1D7E5A3-9B42-4F80-86CE-3A5D7F0B2E91" ?>
+  <?else?>
+    <?define Nom = "Kiln" ?>
+    <?define Dossier = "Kiln" ?>
+    <?define CodeMiseAJour = "7B1F2C9E-4D3A-4E8B-9C6F-1A2B3C4D5E6F" ?>
+    <?define GuidProgramme = "0F6A3C21-8B5D-4E97-A1C4-6D2E9B70F358" ?>
+    <?define GuidRaccourci = "3B9D7E54-1C2A-4F68-9E0B-5A84C6D1F2A7" ?>
+    <?define GuidBureau = "E4A19C63-2D57-4B1E-9F84-7C0A5D3B6E28" ?>
+  <?endif?>
+  <Product Id="*" Name="$(var.Nom)" Manufacturer="SkollN" Version="$(var.Version)" Language="1036" Codepage="1252"
+           UpgradeCode="$(var.CodeMiseAJour)">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" InstallPrivileges="limited" />
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="Une version plus récente de Kiln est déjà installée." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Icon Id="Kiln.ico" SourceFile="assets\Kiln.ico" />
+    <Property Id="ARPPRODUCTICON" Value="Kiln.ico" />
+    <Property Id="DOSSIER_RETENU">
+      <RegistrySearch Id="DossierRetenu" Root="HKCU" Key="Software\SkollN\$(var.Dossier)" Name="Dossier" Type="raw" Win64="yes" />
+    </Property>
+    <SetProperty Id="INSTALLDIR" Value="[DOSSIER_RETENU]" After="AppSearch" Sequence="both">DOSSIER_RETENU AND NOT INSTALLDIR</SetProperty>
+    <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALLDIR]" After="CostFinalize" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="ProgramsDir" Name="Programs">
+          <Directory Id="INSTALLDIR" Name="$(var.Dossier)">
+            <Component Id="Programme" Guid="$(var.GuidProgramme)" Win64="yes">
+              <RegistryValue Root="HKCU" Key="Software\SkollN\$(var.Dossier)" Name="programme" Type="integer" Value="1" KeyPath="yes" />
+              <RegistryValue Root="HKCU" Key="Software\SkollN\$(var.Dossier)" Name="Dossier" Type="string" Value="[INSTALLDIR]" />
+              <File Id="rsdev.exe" Name="rsdev.exe" Source="$(var.Binaries)\rsdev.exe" />
+              <File Id="rsdevcli.exe" Name="rsdev-cli.exe" Source="$(var.Binaries)\rsdev-cli.exe" />
+              <File Id="marque" Name="PAQUET" Source="target\windows\PAQUET" />
+              <RemoveFolder Id="RetirerKiln" On="uninstall" />
+              <RemoveFolder Id="RetirerPrograms" Directory="ProgramsDir" On="uninstall" />
+            </Component>
+          </Directory>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Component Id="Raccourci" Guid="$(var.GuidRaccourci)" Win64="yes">
+          <RegistryValue Root="HKCU" Key="Software\SkollN\$(var.Dossier)" Name="raccourci" Type="integer" Value="1" KeyPath="yes" />
+          <Shortcut Id="MenuKiln" Name="$(var.Nom)" Target="[INSTALLDIR]rsdev.exe" WorkingDirectory="INSTALLDIR" Icon="Kiln.ico" />
+        </Component>
+      </Directory>
+      <Directory Id="DesktopFolder">
+        <Component Id="Bureau" Guid="$(var.GuidBureau)" Win64="yes">
+          <RegistryValue Root="HKCU" Key="Software\SkollN\$(var.Dossier)" Name="bureau" Type="integer" Value="1" KeyPath="yes" />
+          <Shortcut Id="BureauKiln" Name="$(var.Nom)" Target="[INSTALLDIR]rsdev.exe" WorkingDirectory="INSTALLDIR" Icon="Kiln.ico" />
+        </Component>
+      </Directory>
+    </Directory>
+
+    <Feature Id="Kiln" Level="1">
+      <ComponentRef Id="Programme" />
+      <ComponentRef Id="Raccourci" />
+      <ComponentRef Id="Bureau" />
+    </Feature>
+  </Product>
+</Wix>

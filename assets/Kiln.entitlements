@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <!-- Kiln charge à l'exécution des bibliothèques qu'il ne signe pas : l'Oracle Instant Client, que l'utilisateur installe. -->
+  <key>com.apple.security.cs.disable-library-validation</key><true/>
+</dict></plist>

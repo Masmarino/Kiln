@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Kiln
+GenericName=IDE
+Comment=IDE Rust, TypeScript, Python et plus, by SkollN
+Exec=__EXEC__ %f
+Icon=com.skolln.Kiln
+Terminal=false
+Categories=Development;IDE;
+MimeType=inode/directory;text/plain;
+StartupWMClass=com.skolln.Kiln

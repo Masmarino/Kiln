@@ -1,0 +1,55 @@
+[package]
+name = "rsdev-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "rsdev"
+path = "src/main.rs"
+
+[features]
+# Ajoute la commande `shot` à RSDEV_DEMO : une image de la fenêtre, même écran verrouillé.
+capture = ["gpui-kit/test-support", "dep:image"]
+
+[dependencies]
+ctrlc = { version = "3.5", features = ["termination"] }
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+rsdev-core = { path = "../rsdev-core" }
+gpui-kit = { version = "1.0.0", features = [
+    "tree-sitter-bash",
+    "tree-sitter-c",
+    "tree-sitter-cpp",
+    "tree-sitter-go",
+    "tree-sitter-python",
+    "tree-sitter-swift",
+    "tree-sitter-css",
+    "tree-sitter-html",
+    "tree-sitter-java",
+    "tree-sitter-javascript",
+    "tree-sitter-kotlin",
+    "tree-sitter-markdown",
+    "tree-sitter-markdown-inline",
+    "tree-sitter-rust",
+    "tree-sitter-sql",
+    "tree-sitter-svelte",
+    "tree-sitter-toml",
+    "tree-sitter-tsx",
+    "tree-sitter-typescript",
+    "tree-sitter-yaml",
+] }
+futures = "0.3"
+lsp-types = "0.97"
+serde = "1"
+serde_json = "1"
+anyhow = "1"
+
+[build-dependencies]
+embed-resource = "3"
+
+[dev-dependencies]
+gpui-kit = { version = "1.0.0", features = ["test-support"] }
+tempfile = "3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+tray-icon = "0.28"

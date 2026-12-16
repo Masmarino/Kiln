@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="660" height="400" viewBox="0 0 660 400">
+  <rect width="660" height="400" fill="#f4f6f8"/>
+  <rect width="660" height="110" fill="#0b0f14"/>
+  <text x="330" y="66" text-anchor="middle" font-family="Helvetica" font-size="34" font-weight="bold" fill="#e8f1f8">Kiln <tspan fill="#3bd6ff" font-size="16" font-weight="normal">by SkollN</tspan></text>
+  <path d="M262 215 H392" stroke="#1b9fd0" stroke-width="4" stroke-dasharray="9 7" fill="none"/>
+  <path d="M410 215 L390 203 L390 227 Z" fill="#1b9fd0"/>
+  <text x="330" y="344" text-anchor="middle" font-family="Helvetica" font-size="15" fill="#4a5563">Glissez Kiln dans le dossier Applications, puis ouvrez-le :</text>
+  <text x="330" y="366" text-anchor="middle" font-family="Helvetica" font-size="15" fill="#4a5563">il propose d'installer les outils des langages qui vous manquent.</text>
+</svg>

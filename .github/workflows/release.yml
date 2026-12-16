@@ -1,0 +1,194 @@
+# La sortie d'une version, entièrement sur vos machines (aucune minute facturée) : `gh workflow run release.yml`.
+#   -f publication=rien       (défaut) construit, signe et notarise ; les fichiers sont gardés un jour dans l'exécution
+#   -f publication=brouillon  en fait un brouillon de publication, à relire et publier sur GitHub
+#   -f publication=publique   publie la version v<numéro de Cargo.toml> et pose l'étiquette
+# Comme pour SkollN : le Mac ne construit que l'application Mac (puis signe et publie) ; le PC construit les paquets
+# Windows et, dans son Ubuntu de WSL, les paquets Linux.
+# Il faut : ce Mac, et le PC Windows allumé, sa session ouverte. Les clés restent sur le Mac : le
+# certificat « Developer ID Application » et la clé des mises à jour sont lus dans le trousseau.
+# Notarisation, comme pour SkollN : les secrets ASC_CLE_P8, ASC_CLE_ID et ASC_EMETTEUR (clé d'API d'App Store
+# Connect) s'ils existent ; sinon le profil du trousseau nommé par la variable NOTARY_PROFIL (« skolln » par défaut).
+name: Publication
+
+on:
+  workflow_dispatch:
+    inputs:
+      publication:
+        description: Ce que devient la version construite
+        type: choice
+        options: [rien, brouillon, publique]
+        default: rien
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publication
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  PUBLICATION: ${{ inputs.publication }}
+
+jobs:
+  essais:
+    name: Version et essais
+    runs-on: [self-hosted, macOS, skolln]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: La version n'existe pas déjà
+        if: inputs.publication != 'rien'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::error::v$version existe déjà : montez le numéro dans Cargo.toml, ou supprimez son brouillon."
+            exit 1
+          fi
+      # La chaîne Rust est celle du Mac ; le dossier de compilation reste d'une version à l'autre. Il n'y a pas de CI à
+      # chaque push : comme chez SkollN, les vérifications font partie de la sortie.
+      - name: Préparer
+        run: |
+          rustup component add rustfmt clippy
+          echo "CARGO_TARGET_DIR=$HOME/Library/Caches/kiln-ci" >> "$GITHUB_ENV"
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Tests
+        # Un service ne peut pas déboguer un processus : ce test-là se joue dans un terminal.
+        env:
+          KILN_SANS_DEBOGAGE: "1"
+        run: cargo test --workspace --locked
+
+  windows:
+    name: Installeur Windows
+    needs: essais
+    runs-on: [self-hosted, Windows, kiln-windows]
+    timeout-minutes: 120
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: "1"
+    defaults:
+      run:
+        shell: powershell -NoProfile -ExecutionPolicy RemoteSigned -File {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Construire
+        run: |
+          $env:CARGO_TARGET_DIR = "$env:LOCALAPPDATA\kiln-ci"
+          .\scripts\package-windows.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kiln-windows
+          path: target/windows/*
+          retention-days: 1
+
+  linux:
+    name: Paquets Linux
+    needs: essais
+    # L'Ubuntu de WSL du PC Windows (scripts/runner/installer-wsl.sh), en x64 natif, comme pour SkollN.
+    runs-on: [self-hosted, Linux, kiln-linux]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Les paquets .deb et .rpm
+        run: sh scripts/build-linux.sh amd64
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kiln-linux
+          path: target/linux/*
+          if-no-files-found: error
+          retention-days: 1
+      # Rien n'est repris d'une version à l'autre ; seule l'image de construction reste.
+      - name: Ménage
+        if: always()
+        run: podman volume rm -f kiln-linux-target-amd64 kiln-linux-cargo-amd64 || true
+
+  version:
+    name: Mac notarisé et publication
+    needs: [windows, linux]
+    runs-on: [self-hosted, macOS, skolln]
+    timeout-minutes: 180
+    permissions:
+      actions: read # reprendre les paquets Windows et Linux de cette exécution
+      contents: write # créer la publication
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Les identifiants de notarisation
+        env:
+          ASC_CLE_P8: ${{ secrets.ASC_CLE_P8 }}
+          ASC_CLE_ID: ${{ secrets.ASC_CLE_ID }}
+          ASC_EMETTEUR: ${{ secrets.ASC_EMETTEUR }}
+          PROFIL: ${{ vars.NOTARY_PROFIL || 'skolln' }}
+        run: |
+          if [[ -z $ASC_CLE_P8 ]]; then
+            echo "Pas de clé d'API : profil de notarisation « $PROFIL »."
+            echo "KILN_NOTARY_PROFILE=$PROFIL" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          [[ -n $ASC_CLE_ID && -n $ASC_EMETTEUR ]] || { echo "::error::ASC_CLE_ID et ASC_EMETTEUR manquent avec ASC_CLE_P8."; exit 1; }
+          cle="$RUNNER_TEMP/AuthKey_$ASC_CLE_ID.p8"
+          (umask 077; printf '%s\n' "$ASC_CLE_P8" > "$cle")
+          {
+            echo "KILN_NOTARY_KEY_FILE=$cle"
+            echo "KILN_NOTARY_KEY_ID=$ASC_CLE_ID"
+            echo "KILN_NOTARY_ISSUER=$ASC_EMETTEUR"
+          } >> "$GITHUB_ENV"
+
+      - name: Les paquets Windows et Linux
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" -n kiln-windows -D target/windows
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" -n kiln-linux -D target/linux
+
+      - name: Les paquets attendus
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          for file in "target/linux/kiln_${version}_amd64.deb" "target/linux/kiln-${version}-1.x86_64.rpm" \
+            "target/windows/Kiln-${version}-windows-x64.msi" \
+            "target/windows/Kiln-${version}-windows-x64-installation.exe"; do
+            [[ -f $file ]] || { echo "::error::$file manque."; exit 1; }
+          done
+
+      - name: Construire, signer, notariser
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case $PUBLICATION in
+            brouillon) sh scripts/release.sh --draft ;;
+            publique) sh scripts/release.sh --publish ;;
+            *) sh scripts/release.sh ;;
+          esac
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.publication == 'rien'
+        with:
+          name: kiln-version
+          path: |
+            target/*.dmg
+            target/*.zip
+            target/*.json
+            target/linux/*
+            target/windows/*.msi
+            target/windows/*-installation.exe
+          retention-days: 1
+
+      # Le disque du Mac est petit : rien ne reste d'une version à l'autre.
+      - name: Ménage
+        if: always()
+        run: |
+          rm -f "${KILN_NOTARY_KEY_FILE:-/nulle-part}"
+          rm -rf "${GITHUB_WORKSPACE:?}/target"

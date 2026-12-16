@@ -1,0 +1,76 @@
+# Sécurité : failles des dépendances (RustSec, OSV), secrets (code et historique Git), code et Dockerfile (kiln-audit).
+# Une fois par semaine aussi : une faille publiée demain doit faire échouer la pipeline sans qu'on ait touché au code.
+name: Sécurité
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  rustsec:
+    name: Failles des dépendances (RustSec)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-audit
+      # Échoue sur une faille ; les crates non maintenues ne sont que signalées.
+      - run: cargo audit
+
+  kiln-audit:
+    name: Audit Kiln (code, secrets, Docker, workflows, licences, OSV)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      security-events: write # seulement pour l'envoi du SARIF, sur un dépôt public
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # l'historique entier : on y cherche des secrets
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Construire kiln-audit
+        run: cargo build --release --locked -p rsdev-core --bin kiln-audit
+      - name: Rapport dans le résumé du job
+        run: |
+          ./target/release/kiln-audit . --online --history --fail-on none --format markdown --output "$RUNNER_TEMP/kiln.md"
+          head -c 900000 "$RUNNER_TEMP/kiln.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Rapport SARIF
+        run: ./target/release/kiln-audit . --online --history --fail-on none --format sarif --output kiln.sarif
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kiln-audit-sarif
+          path: kiln.sarif
+          retention-days: 30
+      # L'analyse du code de GitHub (« code scanning ») demande GitHub Advanced Security sur un dépôt privé.
+      - name: Envoyer le SARIF à GitHub (dépôt public)
+        if: ${{ !github.event.repository.private }}
+        uses: github/codeql-action@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4/upload-sarif
+        with:
+          sarif_file: kiln.sarif
+          category: kiln-audit
+      - name: Échouer au-delà du seuil (haute et critique ; la ligne de base est .kiln/security-ignore.json)
+        run: ./target/release/kiln-audit . --online --history --fail-on high
