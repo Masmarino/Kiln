@@ -7659,7 +7659,7 @@ dependencies = [
 
 [[package]]
 name = "rsdev-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "ctrlc",
@@ -7691,7 +7691,7 @@ dependencies = [
 
 [[package]]
 name = "rsdev-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "alacritty_terminal",
  "base64 0.22.1",

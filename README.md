@@ -4,7 +4,7 @@ Kiln, by SkollN : un IDE écrit en Rust avec [GPUI](https://www.gpui.rs), pour m
 TypeScript et JavaScript (Angular, React, Vue, Svelte, NestJS), Java, Kotlin, Go, Python, C, C++ et Swift ; Git,
 débogueur, bases de données, services, Docker, Kubernetes, GitHub et audit de sécurité dans la même fenêtre.
 
-Version 0.1.0, en développement : **aucune version n'est encore publiée**. Voir « Ce qui reste à faire ».
+Version 0.1.1, en développement (la 0.1.0 est publiée). Voir « Ce qui reste à faire ».
 
 | Système | État |
 | --- | --- |
@@ -54,11 +54,11 @@ Des paquets x64, pour Debian et Ubuntu (`.deb`) et pour Fedora et proches (`.rpm
 Ubuntu 22.04 ou plus récent) et un pilote Vulkan.
 
 ```bash
-sudo apt install ./kiln_0.1.0_amd64.deb
+sudo apt install ./kiln_0.1.1_amd64.deb
 ```
 
 ```bash
-sudo dnf install ./kiln-0.1.0-1.x86_64.rpm
+sudo dnf install ./kiln-0.1.1-1.x86_64.rpm
 ```
 
 Pour les construire : `scripts/build-linux.sh` depuis le Mac (dans Docker), `scripts/package-linux.sh` sur une machine
