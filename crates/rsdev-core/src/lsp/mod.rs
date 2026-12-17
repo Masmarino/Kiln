@@ -67,6 +67,9 @@ pub(crate) fn write_message(writer: &mut impl Write, message: &Value) -> io::Res
     writer.flush()
 }
 
+/// La taille maximale d'un message d'un serveur de langage (les plus gros : les symboles de tout un espace de travail).
+const MAX_MESSAGE_BYTES: usize = 256 * 1024 * 1024;
+
 pub(crate) fn read_message(reader: &mut impl BufRead) -> io::Result<Option<Value>> {
     let mut length = None;
     loop {
@@ -83,8 +86,18 @@ pub(crate) fn read_message(reader: &mut impl BufRead) -> io::Result<Option<Value
         }
     }
     let length = length.ok_or_else(|| io::Error::other("message sans Content-Length"))?;
-    let mut body = vec![0; length];
-    reader.read_exact(&mut body)?;
+    // Un serveur qui annonce une taille démesurée ne doit pas faire allouer toute la mémoire : on borne, et on ne réserve
+    // que ce qui arrive vraiment.
+    if length > MAX_MESSAGE_BYTES {
+        return Err(io::Error::other(format!(
+            "message de {length} octets, au-delà de la limite de {MAX_MESSAGE_BYTES}"
+        )));
+    }
+    let mut body = Vec::new();
+    reader.take(length as u64).read_to_end(&mut body)?;
+    if body.len() != length {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
     Ok(Some(serde_json::from_slice(&body)?))
 }
 
@@ -331,6 +344,16 @@ impl Drop for Client {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_oversized_or_truncated_message_is_refused() {
+        let mut huge = std::io::Cursor::new(b"Content-Length: 99999999999\r\n\r\n{}".to_vec());
+        assert!(read_message(&mut huge).is_err());
+        let mut cut = std::io::Cursor::new(b"Content-Length: 50\r\n\r\n{}".to_vec());
+        assert!(read_message(&mut cut).is_err());
+        let mut fine = std::io::Cursor::new(b"Content-Length: 2\r\n\r\n{}".to_vec());
+        assert!(read_message(&mut fine).unwrap().is_some());
+    }
+
     use super::*;
     use futures::{StreamExt, executor::block_on};
     use std::io::pipe;
