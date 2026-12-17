@@ -2,7 +2,7 @@
 name = "rsdev-services"
 version = "0.5.0"
 edition = "2024"
-license = "GPL-3.0-only"
+license = "MIT OR Apache-2.0"
 description = "Logique partagee de RSDev (config, process, logs) — sans UI"
 
 [dependencies]

@@ -701,7 +701,7 @@ Les reproches qu'on fait aux IDE d'aujourd'hui, un par un, et où en est Kiln. �
 | **Confidentialité** | Aucune télémétrie. La seule requête que Kiln fait de lui-même est la recherche d'une mise à jour sur GitHub (désactivable, voir « Mises à jour »). L'audit de sécurité et l'historique Git restent en local ; le code ne quitte la machine que par l'assistant, sur demande. | fait |
 | **Extensions, supply chain** | Pas de marketplace : Git, bases de données, Docker, Kubernetes, HTTP, tests, débogueur et audit sont **dans l'application**. Un greffon ne fait que lancer des programmes (jamais un shell, jamais de code dans Kiln) et ceux d'un projet cloné **ne tournent qu'après accord**. | fait |
 | **Serveurs de langage inégaux** | Rust, Go, Python, Kotlin, Vue et Svelte essayés pour de vrai ; TypeScript, Angular et Java (`jdtls`, sans fichier de build) ouverts sur de vrais projets pour la mesure, sans que j'aie vérifié leurs complétions ni leurs diagnostics. Un projet qui fixe sa chaîne Rust sans `rust-analyzer` (`rust-toolchain.toml`) n'avait aucun serveur et aucun message : Kiln cherche maintenant le programme dans le dossier du projet. | partiel |
-| **Dépendance à un éditeur, licences** | MIT ou Apache-2.0 pour le cœur, GPL-3.0 pour l'application ; aucun abonnement. Mais le format des greffons est le nôtre, et rien n'importe encore les réglages, raccourcis, tâches ou configurations de lancement de VS Code. | partiel |
+| **Dépendance à un éditeur, licences** | MIT ou Apache-2.0 pour tout le code ; aucun abonnement. Mais le format des greffons est le nôtre, et rien n'importe encore les réglages, raccourcis, tâches ou configurations de lancement de VS Code. | partiel |
 | **Interface surchargée** | Panneaux à la demande, barre latérale masquable. Pas de mode « concentration » qui ne laisse que le code. | pas fait |
 | **Développement distant** | SSH : terminal, dossier distant en miroir local. Pas de Dev Containers ni de WSL distant. | partiel |
 | **Réglages d'une machine à l'autre** | Un seul fichier d'état par machine, sans synchronisation. | pas fait |
@@ -710,9 +710,9 @@ Les mesures se relancent : `scripts/mesurer.sh [projet] [fichier]` (avec `RSDEV_
 
 ## Licence
 
-Le code de Kiln est sous **MIT OU Apache-2.0**, au choix (`LICENSE-MIT`, `LICENSE-APACHE`). Exception : `rsdev-services` et
-`rsdev-cli`, repris de Switchboard, sont sous GPL-3.0 (`LICENSE` dans chaque dossier) ; comme l'application les lie, le
-binaire distribué est de fait sous GPL-3.0.
+Tout le code de Kiln est sous **MIT OU Apache-2.0**, au choix (`LICENSE-MIT`, `LICENSE-APACHE`). `rsdev-services` et
+`rsdev-cli`, repris de Switchboard (du même auteur), y ont été passés depuis la GPL-3.0 : leur licence d'origine ne vaut plus
+pour ce dépôt.
 
 ## Développer
 
@@ -742,8 +742,7 @@ RSDEV_DEMO="wait:2;key:cmd-p;wait:1;shot:/tmp/palette.png" cargo run -p rsdev-ap
 - `crates/rsdev-core` : fichiers, recherche, Git, tâches, terminal, client LSP, installeur et mises à jour. Sans
   interface, testé seul.
 - `crates/rsdev-app` : l'interface GPUI (`gpui-kit`).
-- `crates/rsdev-services` et `crates/rsdev-cli` : repris de Switchboard, sous GPL-3.0 (le reste est annoncé sous MIT ou
-  Apache-2.0 ; l'application, qui les lie, est donc de fait sous GPL-3.0).
+- `crates/rsdev-services` et `crates/rsdev-cli` : repris de Switchboard, comme le reste sous MIT ou Apache-2.0.
 
 ### Pipelines
 
@@ -798,7 +797,6 @@ les paquets Linux (`scripts/build-linux.sh`) et ceux de Windows (`target/windows
 - [ ] Installer depuis l'image sur un Mac vierge : outils d'Apple, Homebrew, rustup, Node et JDK n'ont jamais été
       installés par l'assistant (ils étaient déjà là), l'Instant Client d'Oracle jamais téléchargé.
 - [ ] Publier une 0.1.1 et vérifier la mise à jour de bout en bout depuis la 0.1.0.
-- [ ] Ajouter les fichiers de licence (MIT, Apache-2.0, GPL-3.0) : le dépôt n'en a aucun.
 
 ### Windows et Linux
 
