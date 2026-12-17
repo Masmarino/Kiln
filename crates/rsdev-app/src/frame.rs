@@ -68,7 +68,11 @@ pub fn open_tabs(
         rect.origin.y += shift;
     }
     let options = WindowOptions {
-        titlebar: Some(TitleBar::title_bar_options()),
+        // La barre dessine tout elle-même, mais le système garde le titre pour la barre des tâches, Alt+Tab et les lecteurs d'écran.
+        titlebar: Some(TitlebarOptions {
+            title: Some("Kiln".into()),
+            ..TitleBar::title_bar_options()
+        }),
         window_bounds: Some(bounds),
         // Sous Linux, relie la fenêtre à son lanceur (`com.skolln.Kiln.desktop`), donc à son icône.
         app_id: Some("com.skolln.Kiln".into()),

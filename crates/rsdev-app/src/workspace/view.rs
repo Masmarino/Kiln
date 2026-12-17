@@ -17,11 +17,14 @@ fn tool(id: &'static str, glyph: &str, tip: &'static str) -> Button {
 }
 
 impl Workspace {
+    /// Les éléments cliquables de la barre sont opaques (`occlude`) : sous Windows, toute la barre est une zone « déplacer la
+    /// fenêtre » pour le système, qui prend les clics (et agrandit la fenêtre au double clic) sauf là où un élément la masque.
     fn render_title(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let project = self.render_project_chip(cx);
         let branch = (!self.git.branch.is_empty()).then(|| {
             h_flex()
                 .id("branch-chip")
+                .occlude()
                 .gap_1()
                 .px_2()
                 .py_0p5()
@@ -50,6 +53,7 @@ impl Workspace {
                 .on_click(cx.listener(|this, _, window, cx| this.choose_branch(window, cx)))
         });
         let right = h_flex()
+            .occlude()
             .gap_1()
             .pr_2()
             .child(
@@ -69,11 +73,9 @@ impl Workspace {
         // Le champ de recherche au centre : le chemin le plus court vers toute action.
         let search = h_flex()
             .id("title-search")
+            .occlude()
             .w(px(360.))
-            .map(|d| match self.menu_bar {
-                Some(_) => d.min_w_0(),
-                None => d.flex_shrink_0(),
-            })
+            .min_w_0()
             .h(px(26.))
             .px_3()
             .gap_2()
@@ -96,13 +98,20 @@ impl Workspace {
                 .gap_2()
                 .child(
                     h_flex()
-                        // Avec la barre des menus, la gauche garde sa largeur : c'est la recherche qui cède.
-                        .map(|d| match self.menu_bar {
-                            Some(_) => d.flex_shrink_0(),
-                            None => d.flex_1().min_w_0(),
-                        })
+                        // Deux côtés de même largeur (flex_1, base nulle) : la recherche, entre eux, reste au centre de la barre,
+                        // quelle que soit la largeur des menus à gauche et des boutons à droite.
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        // Sous Windows, les boutons de la fenêtre (3 × 35 px) sont hors de cette zone : la gauche prend leur largeur
+                        // moins l'écart, pour que la recherche soit au milieu de la fenêtre, pas de la zone.
+                        .when(cfg!(target_os = "windows"), |d| d.pr(px(3. * 35. - 8.)))
                         .gap_2()
-                        .children(self.menu_bar.clone())
+                        .children(
+                            self.menu_bar
+                                .clone()
+                                .map(|menu| div().occlude().child(menu)),
+                        )
                         .child(project)
                         .children(branch),
                 )
@@ -120,6 +129,7 @@ impl Workspace {
         };
         h_flex()
             .id("project-chip")
+            .occlude()
             .gap_2()
             .px_2()
             .py_0p5()
