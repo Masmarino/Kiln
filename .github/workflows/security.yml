@@ -59,18 +59,18 @@ jobs:
           ./target/release/kiln-audit . --online --history --fail-on none --format markdown --output "$RUNNER_TEMP/kiln.md"
           head -c 900000 "$RUNNER_TEMP/kiln.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Rapport SARIF
-        run: ./target/release/kiln-audit . --online --history --fail-on none --format sarif --output kiln.sarif
+        run: ./target/release/kiln-audit . --online --history --fail-on none --format sarif --output "$RUNNER_TEMP/kiln.sarif"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kiln-audit-sarif
-          path: kiln.sarif
+          path: ${{ runner.temp }}/kiln.sarif
           retention-days: 30
       # L'analyse du code de GitHub (« code scanning ») demande GitHub Advanced Security sur un dépôt privé.
       - name: Envoyer le SARIF à GitHub (dépôt public)
         if: ${{ !github.event.repository.private }}
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
-          sarif_file: kiln.sarif
+          sarif_file: ${{ runner.temp }}/kiln.sarif
           category: kiln-audit
       - name: Échouer au-delà du seuil (haute et critique ; la ligne de base est .kiln/security-ignore.json)
         run: ./target/release/kiln-audit . --online --history --fail-on high
