@@ -1,6 +1,6 @@
 # Kiln
 
-IDE en Rust + GPUI (`gpui-kit` 1.0, qui demande Rust ≥ 1.100). Lire `README.md` pour le périmètre.
+IDE en Rust + GPUI (`gpui-kit` 1.0, qui demande Rust ≥ 1.100). Lire `README.md` (court) puis `docs/reference.md` pour le périmètre.
 
 - La logique va dans `rsdev-core` (testable sans interface) ; `rsdev-app` ne fait qu'afficher et relier.
 - Vérifier : `cargo test --workspace && cargo clippy --workspace --all-targets`.
