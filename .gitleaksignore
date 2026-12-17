@@ -1,0 +1,2 @@
+# Faux positif : un Dockerfile factice (ENV API_KEY=…) dans un test de l'audit Docker.
+f6bd41e7a79fe4b84cd3b1337be2e5eefb2e84b5:crates/rsdev-core/src/security/docker.rs:generic-api-key:729
