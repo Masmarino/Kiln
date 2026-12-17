@@ -4,7 +4,7 @@ Kiln, by SkollN : un IDE écrit en Rust avec [GPUI](https://www.gpui.rs), pour m
 TypeScript et JavaScript (Angular, React, Vue, Svelte, NestJS), Java, Kotlin, Go, Python, C, C++ et Swift ; Git,
 débogueur, bases de données, services, Docker, Kubernetes, GitHub et audit de sécurité dans la même fenêtre.
 
-Version 0.1.1, en développement (la 0.1.0 est publiée). Voir « Ce qui reste à faire ».
+Version 0.1.1, publiée ; le développement continue. Voir « Ce qui reste à faire ».
 
 | Système | État |
 | --- | --- |
@@ -756,11 +756,11 @@ débogueur Go y est sauté (`KILN_SANS_DEBOGAGE`) : il se joue dans un terminal.
 | Workflow | État | Ce qu'il fait |
 |---|---|---|
 | `Windows` | à la demande | installeur puis tests, sur votre PC (runner sans fenêtre) (`gh workflow run windows.yml`) |
-| `Sécurité` | désactivé (minutes) | `cargo audit` et `kiln-audit --online --history` sur Kiln |
-| `CodeQL`, `Revue des dépendances` | désactivés | demandent GitHub Advanced Security tant que le dépôt est privé |
+| `Sécurité` | à chaque push, chaque pull request et chaque semaine | `cargo audit` et `kiln-audit --online --history` sur Kiln, sur les machines de GitHub (gratuit : dépôt public) |
+| `CodeQL`, `Revue des dépendances` | à chaque push et pull request | analyse du code (Rust, Actions) et des dépendances ajoutées, sur les machines de GitHub |
 | `Publication` | à la demande | format, clippy, tests, puis la version complète : Mac signé et notarisé, Linux, Windows (`gh workflow run release.yml`) |
 
-`gh workflow enable <fichier>` en réactive un. L'audit se lance aussi à la main :
+`gh workflow disable <fichier>` en coupe un. L'audit se lance aussi à la main :
 `cargo run --release -p rsdev-core --bin kiln-audit -- --online --history`. Dependabot reste actif ; la ligne de base de
 l'audit est `.kiln/security-ignore.json`.
 
@@ -790,12 +790,12 @@ les paquets Linux (`scripts/build-linux.sh`) et ceux de Windows (`target/windows
 
 ## Ce qui reste à faire
 
-### Avant la première version
+### Avant la prochaine version
 
 - [ ] Sauvegarder la clé privée des mises à jour (dans le trousseau du Mac).
 - [ ] Installer depuis l'image sur un Mac vierge : outils d'Apple, Homebrew, rustup, Node et JDK n'ont jamais été
       installés par l'assistant (ils étaient déjà là), l'Instant Client d'Oracle jamais téléchargé.
-- [ ] Publier une 0.1.1 et vérifier la mise à jour de bout en bout depuis la 0.1.0.
+- [ ] Vérifier la mise à jour de bout en bout : installer la 0.1.0 puis passer à la 0.1.1 depuis l'application.
 
 ### Windows et Linux
 
