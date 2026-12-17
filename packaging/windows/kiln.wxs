@@ -3,7 +3,11 @@
      courant, sans droits d'administrateur ; un numéro plus grand (ou égal) remplace le précédent. Le dossier
      (INSTALLDIR) est retenu dans le registre : une mise à jour reste où Kiln est. L'installeur
      (packaging\windows\installation) porte ce .msi. Essai=oui : un produit à part, pour essayer sans toucher au
-     vrai. -->
+     vrai.
+     Les fenêtres du .msi (double-clic) sont celles de SkollN (rust/skolln-bureau/paquets/windows/paquet.ps1), aux noms de
+     Kiln : accueil → dossier → prêt → installation ; la maintenance de Windows (réparer, supprimer) pour le même .msi ;
+     « déjà installé » (mettre à jour, réparer, déplacer, désinstaller) pour un autre .msi de Kiln. Sans fenêtre (/qn, la
+     mise à jour de l'application) : la mise à niveau au même endroit. L'installeur de Kiln coupe ces fenêtres. -->
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <?if $(var.Essai) = oui ?>
     <?define Nom = "Kiln Essai" ?>
@@ -23,15 +27,162 @@
   <Product Id="*" Name="$(var.Nom)" Manufacturer="SkollN" Version="$(var.Version)" Language="1036" Codepage="1252"
            UpgradeCode="$(var.CodeMiseAJour)">
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" InstallPrivileges="limited" />
-    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="Une version plus récente de Kiln est déjà installée." />
+    <!-- La table Upgrade de <MajorUpgrade Schedule="afterInstallValidate" AllowSameVersionUpgrades="yes">, à l'identique (les
+         versions jusqu'à celle-ci, même numéro compris, retirées d'abord ; une plus récente seulement détectée), écrite à la
+         main pour que le refus d'une version plus ancienne ne soit plus une condition de lancement : avec une fenêtre, une
+         version plus récente installée peut encore être réparée ou désinstallée d'ici (KilnDejaDlg) ; sans fenêtre, le
+         même refus (RefuserPlusRecente). -->
+    <Upgrade Id="$(var.CodeMiseAJour)">
+      <UpgradeVersion Property="WIX_UPGRADE_DETECTED" Maximum="$(var.Version)" IncludeMaximum="yes" IncludeMinimum="no" MigrateFeatures="yes" />
+      <UpgradeVersion Property="WIX_DOWNGRADE_DETECTED" Minimum="$(var.Version)" IncludeMinimum="no" OnlyDetect="yes" />
+    </Upgrade>
+    <CustomAction Id="RefuserPlusRecente" Error="Une version plus récente de Kiln est déjà installée." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
     <Icon Id="Kiln.ico" SourceFile="assets\Kiln.ico" />
     <Property Id="ARPPRODUCTICON" Value="Kiln.ico" />
-    <Property Id="DOSSIER_RETENU">
+    <Property Id="ARPCONTACT" Value="SkollN" />
+    <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALLDIR]" After="CostFinalize" />
+
+    <!-- Le dossier où Kiln est installé, retenu par le composant Programme : une mise à jour (surtout sans fenêtre) reste
+         au même endroit ; INSTALLDIR donné en ligne de commande l'emporte. -->
+    <Property Id="KILN_DOSSIER_RETENU" Secure="yes">
       <RegistrySearch Id="DossierRetenu" Root="HKCU" Key="Software\SkollN\$(var.Dossier)" Name="Dossier" Type="raw" Win64="yes" />
     </Property>
-    <SetProperty Id="INSTALLDIR" Value="[DOSSIER_RETENU]" After="AppSearch" Sequence="both">DOSSIER_RETENU AND NOT INSTALLDIR</SetProperty>
-    <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALLDIR]" After="CostFinalize" />
+    <SetProperty Id="INSTALLDIR" Value="[KILN_DOSSIER_RETENU]" After="AppSearch" Sequence="both">KILN_DOSSIER_RETENU AND NOT INSTALLDIR</SetProperty>
+
+    <!-- Lit l'installation trouvée (le même produit, ou un autre du même UpgradeCode) : son produit, son numéro, son dossier
+         (celui que le registre a retenu, sinon son InstallLocation) ; INSTALLDIR prend ce dossier s'il n'est pas donné.
+         Ces petits programmes JScript sont immédiats, Return="ignore", toute erreur prise : ils ne peuvent jamais arrêter
+         une mise à jour sans fenêtre ; au pire, le dossier par défaut et rien de refusé. -->
+    <CustomAction Id="LireInstallation" Script="jscript" Execute="immediate" Return="ignore"><![CDATA[
+      function noter(t) { try { var l = Session.Installer.CreateRecord(1); l.StringData(0) = "[1]"; l.StringData(1) = "LireInstallation : " + t; Session.Message(0x04000000, l); } catch (e) {} }
+      try {
+        var installeur = Session.Installer;
+        Session.Property("KILN_MSIEXEC") = Session.Property("System64Folder") + "msiexec.exe";
+        Session.Property("KILN_DOSSIER_DEFAUT") = Session.Property("LocalAppDataFolder") + "Programs\\" + Session.Property("KILN_DOSSIER") + "\\";
+        var produit = "";
+        if (Session.Property("Installed") != "") produit = Session.Property("ProductCode");
+        else {
+          var codes = (String(Session.Property("WIX_UPGRADE_DETECTED")) + ";" + String(Session.Property("WIX_DOWNGRADE_DETECTED"))).split(";");
+          for (var i = 0; i < codes.length; i++) if (codes[i].length == 38) { produit = codes[i]; break; }
+        }
+        if (produit != "") {
+          var numero = "", dossier = "";
+          try { numero = String(installeur.ProductInfo(produit, "VersionString")); } catch (e) {}
+          try { dossier = String(installeur.ProductInfo(produit, "InstallLocation")); } catch (e) {}
+          var retenu = String(Session.Property("KILN_DOSSIER_RETENU"));
+          if (retenu != "") dossier = retenu;
+          if (dossier == "") dossier = Session.Property("KILN_DOSSIER_DEFAUT");
+          if (dossier.charAt(dossier.length - 1) != "\\") dossier += "\\";
+          Session.Property("KILN_ANCIEN_DOSSIER") = dossier;
+          if (Session.Property("INSTALLDIR") == "") Session.Property("INSTALLDIR") = dossier;
+          if (Session.Property("Installed") == "") {
+            Session.Property("KILN_ANCIEN_PRODUIT") = produit;
+            Session.Property("KILN_ANCIEN_NUMERO") = numero;
+            Session.Property("KILN_DEJA") = "1";
+          }
+          noter(produit + " " + numero + " dans " + dossier + " ; INSTALLDIR " + Session.Property("INSTALLDIR"));
+        } else noter("aucune installation de Kiln");
+      } catch (e) { noter("erreur (" + e.message + ")"); }
+    ]]></CustomAction>
+
+    <!-- Le dossier choisi : refusé (KILN_DOSSIER_REFUS, le texte dit pourquoi) s'il est dans un dossier du système (Program
+         Files demanderait une installation pour tous les comptes), la racine d'un disque, un dossier des données, un
+         dossier déjà rempli d'autre chose, ou un dossier où la personne ne peut pas écrire. Le dossier où Kiln est déjà
+         installé, et le dossier par défaut, passent toujours (comme packaging\windows\installation\src\dossier.rs). -->
+    <CustomAction Id="VerifierDossier" Script="jscript" Execute="immediate" Return="ignore"><![CDATA[
+      Session.Property("KILN_DOSSIER_REFUS") = "";
+      function sansBarre(c) { c = String(c); while (c.length > 3 && c.charAt(c.length - 1) == "\\") c = c.substring(0, c.length - 1); return c; }
+      function sous(chemin, base) { base = sansBarre(base).toLowerCase(); return base.length > 3 && (chemin == base || chemin.indexOf(base + "\\") == 0); }
+      try {
+        var fso = new ActiveXObject("Scripting.FileSystemObject");
+        var dossier = sansBarre(Session.Property("INSTALLDIR")), d = dossier.toLowerCase();
+        var defaut = sansBarre(Session.Property("KILN_DOSSIER_DEFAUT"));
+        if (defaut.length <= 3) defaut = sansBarre(Session.Property("LocalAppDataFolder") + "Programs\\" + Session.Property("KILN_DOSSIER"));
+        var ancien = sansBarre(Session.Property("KILN_ANCIEN_DOSSIER")).toLowerCase();
+        var refus = "";
+        var vous = "Kiln s'installe pour vous seul, sans droits d'administrateur";
+        var exemple = " Par exemple : " + defaut + ".";
+        if (d == defaut.toLowerCase() || (ancien.length > 3 && d == ancien)) refus = "";
+        else if (d.length <= 3 || /^\\\\[^\\]+\\[^\\]+$/.test(d))
+          refus = "Choisissez un dossier, pas la racine d'un disque." + exemple;
+        else if (sous(d, Session.Property("ProgramFilesFolder")) || sous(d, Session.Property("ProgramFiles64Folder")) || sous(d, Session.Property("WindowsFolder"))
+                 || sous(d, Session.Property("CommonAppDataFolder")) || sous(d, Session.Property("CommonFilesFolder")) || sous(d, Session.Property("CommonFiles64Folder")))
+          refus = vous + " : il ne peut pas aller dans « " + dossier + " », un dossier de Windows ou des programmes de tous les comptes." + exemple;
+        else if (sous(d, Session.Property("AppDataFolder") + "RSDev"))
+          refus = "« " + dossier + " » garde vos données Kiln : choisissez un autre dossier." + exemple;
+        else if (fso.FileExists(dossier))
+          refus = "« " + dossier + " » est un fichier : choisissez un dossier." + exemple;
+        else if (fso.FolderExists(dossier) && !fso.FileExists(dossier + "\\rsdev.exe")
+                 && (!(new Enumerator(fso.GetFolder(dossier).Files)).atEnd() || !(new Enumerator(fso.GetFolder(dossier).SubFolders)).atEnd()))
+          refus = "« " + dossier + " » contient déjà d'autres fichiers. Choisissez un dossier vide ou nouveau, par exemple " + defaut + ".";
+        else {
+          // Le plus proche dossier qui existe : la personne doit pouvoir y créer un dossier.
+          var base = dossier;
+          while (!fso.FolderExists(base)) { var parent = fso.GetParentFolderName(base); if (!parent || parent == base) break; base = parent; }
+          var peut = false;
+          if (fso.FolderExists(base)) {
+            var essai = sansBarre(base) + "\\kiln-essai-" + Math.floor(Math.random() * 1000000000);
+            try { fso.CreateFolder(essai); fso.DeleteFolder(essai, true); peut = true; } catch (e) {}
+          }
+          if (!peut) refus = vous + " : vous ne pouvez pas écrire dans « " + dossier + " ». Choisissez un dossier à vous." + exemple;
+        }
+        Session.Property("KILN_DOSSIER_REFUS") = refus;
+        Session.Property("KILN_MESSAGE") = refus;
+        var l = Session.Installer.CreateRecord(1); l.StringData(0) = "[1]";
+        l.StringData(1) = "VerifierDossier : " + dossier + (refus ? " refusé : " + refus : " accepté");
+        Session.Message(0x04000000, l);
+      } catch (e) { Session.Property("KILN_DOSSIER_REFUS") = ""; }
+    ]]></CustomAction>
+    <CustomAction Id="RefuserDossier" Error="[KILN_DOSSIER_REFUS]" />
+
+    <!-- Les fichiers de l'ancienne version hors du disque de Windows, effacés avant son retrait : sans droits
+         d'administrateur, Windows Installer ne peut pas en garder de copie sur un autre disque (erreur 1926). -->
+    <CustomAction Id="RetirerAnciensFichiers" Script="jscript" Execute="immediate" Return="ignore"><![CDATA[
+      var aEffacer = [], effaces = 0, refus = 0, sansChemin = 0, erreur = "";
+      try {
+        var installeur = Session.Installer;
+        var disqueWindows = String(Session.Property("WindowsVolume")).substring(0, 2).toUpperCase();
+        var fso = new ActiveXObject("Scripting.FileSystemObject");
+        var codes = String(Session.Property("WIX_UPGRADE_DETECTED")).split(";");
+        for (var i = 0; i < codes.length; i++) {
+          if (codes[i].length != 38) continue;
+          var base = installeur.OpenDatabase(installeur.ProductInfo(codes[i], "LocalPackage"), 0);
+          var vue = base.OpenView("SELECT ``Component``.``ComponentId``, ``File``.``FileName`` FROM ``File``, ``Component`` WHERE ``File``.``Component_`` = ``Component``.``Component``");
+          vue.Execute();
+          for (var r = vue.Fetch(); r != null; r = vue.Fetch()) {
+            var chemin = "";
+            try { chemin = String(installeur.ComponentPath(codes[i], r.StringData(1))); } catch (e) { sansChemin++; continue; }
+            if (chemin.length < 4 || chemin.charAt(1) != ":" || chemin.substring(0, 2).toUpperCase() == disqueWindows) continue;
+            if (chemin.charAt(chemin.length - 1) == "\\") chemin = chemin.substring(0, chemin.length - 1);
+            var dossier = fso.FolderExists(chemin) ? chemin : fso.GetParentFolderName(chemin);
+            var nom = r.StringData(2);
+            if (nom.indexOf("|") >= 0) nom = nom.substring(nom.indexOf("|") + 1);
+            aEffacer.push(dossier + "\\" + nom);
+          }
+          vue.Close();
+        }
+        for (var j = 0; j < aEffacer.length; j++) {
+          if (!fso.FileExists(aEffacer[j])) continue;
+          try { fso.DeleteFile(aEffacer[j], true); effaces++; } catch (e) { refus++; }
+        }
+      } catch (e) { erreur = " (" + e.message + ")"; }
+      var ligne = Session.Installer.CreateRecord(1);
+      ligne.StringData(0) = "[1]";
+      ligne.StringData(1) = "RetirerAnciensFichiers : " + effaces + " fichiers effacés hors du disque de Windows, " + refus + " refus, " + sansChemin + " sans chemin" + erreur;
+      Session.Message(0x04000000, ligne);
+    ]]></CustomAction>
+    <Property Id="KILN_DOSSIER" Value="$(var.Dossier)" />
+    <InstallExecuteSequence>
+      <Custom Action="RetirerAnciensFichiers" Before="RemoveExistingProducts">WIX_UPGRADE_DETECTED</Custom>
+      <!-- Comme <MajorUpgrade Schedule="afterInstallValidate"> : l'ancienne version retirée d'abord. -->
+      <RemoveExistingProducts After="InstallValidate" />
+      <Custom Action="RefuserPlusRecente" After="FindRelatedProducts">WIX_DOWNGRADE_DETECTED AND NOT Installed</Custom>
+      <Custom Action="LireInstallation" After="SetINSTALLDIR">1</Custom>
+      <!-- Le dossier de INSTALLDIR=… sans fenêtre, vérifié comme à l'écran ; celui de l'installée passe toujours. -->
+      <Custom Action="VerifierDossier" After="CostFinalize">NOT Installed AND NOT REMOVE</Custom>
+      <Custom Action="RefuserDossier" After="VerifierDossier">NOT Installed AND NOT REMOVE AND KILN_DOSSIER_REFUS</Custom>
+    </InstallExecuteSequence>
 
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="LocalAppDataFolder">
@@ -68,5 +219,153 @@
       <ComponentRef Id="Raccourci" />
       <ComponentRef Id="Bureau" />
     </Feature>
+
+    <!-- MARK: Les fenêtres -->
+    <UI Id="Kiln_UI">
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Tahoma" Size="8" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Tahoma" Size="12" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="Tahoma" Size="9" Bold="yes" />
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+      <Property Id="WixUI_Mode" Value="InstallDir" />
+      <DialogRef Id="BrowseDlg" />
+      <DialogRef Id="DiskCostDlg" />
+      <DialogRef Id="ErrorDlg" />
+      <DialogRef Id="FatalError" />
+      <DialogRef Id="FilesInUse" />
+      <DialogRef Id="MsiRMFilesInUse" />
+      <DialogRef Id="PrepareDlg" />
+      <DialogRef Id="ProgressDlg" />
+      <DialogRef Id="ResumeDlg" />
+      <DialogRef Id="UserExit" />
+
+      <Publish Dialog="BrowseDlg" Control="OK" Event="DoAction" Value="WixUIValidatePath" Order="3">1</Publish>
+      <Publish Dialog="BrowseDlg" Control="OK" Event="SpawnDialog" Value="InvalidDirDlg" Order="4"><![CDATA[WIXUI_INSTALLDIR_VALID<>"1"]]></Publish>
+
+      <!-- À « Terminer » : la réparation ou la désinstallation de l'installée, choisie dans KilnDejaDlg. -->
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LancerReparation" Order="1">KILN_EXTERNE="reparer"</Publish>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LancerDesinstallation" Order="2">KILN_EXTERNE="desinstaller"</Publish>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999">1</Publish>
+
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="InstallDirDlg">NOT Installed AND NOT KILN_DEJA</Publish>
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="KilnDejaDlg">NOT Installed AND KILN_DEJA</Publish>
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg">Installed AND PATCH</Publish>
+
+      <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg">NOT KILN_DEJA</Publish>
+      <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="KilnDejaDlg">KILN_DEJA</Publish>
+      <Publish Dialog="InstallDirDlg" Control="Next" Event="SetTargetPath" Value="[WIXUI_INSTALLDIR]" Order="1">1</Publish>
+      <Publish Dialog="InstallDirDlg" Control="Next" Event="DoAction" Value="WixUIValidatePath" Order="2">1</Publish>
+      <Publish Dialog="InstallDirDlg" Control="Next" Event="SpawnDialog" Value="InvalidDirDlg" Order="3"><![CDATA[WIXUI_INSTALLDIR_VALID<>"1"]]></Publish>
+      <Publish Dialog="InstallDirDlg" Control="Next" Event="DoAction" Value="VerifierDossier" Order="4">WIXUI_INSTALLDIR_VALID="1"</Publish>
+      <Publish Dialog="InstallDirDlg" Control="Next" Event="SpawnDialog" Value="KilnMessageDlg" Order="5">WIXUI_INSTALLDIR_VALID="1" AND KILN_DOSSIER_REFUS</Publish>
+      <Publish Dialog="InstallDirDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Order="6">WIXUI_INSTALLDIR_VALID="1" AND NOT KILN_DOSSIER_REFUS</Publish>
+      <Publish Dialog="InstallDirDlg" Control="ChangeFolder" Property="_BrowseProperty" Value="[WIXUI_INSTALLDIR]" Order="1">1</Publish>
+      <Publish Dialog="InstallDirDlg" Control="ChangeFolder" Event="SpawnDialog" Value="BrowseDlg" Order="2">1</Publish>
+
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="InstallDirDlg" Order="1"><![CDATA[NOT Installed AND (NOT KILN_DEJA OR KILN_CHOIX="deplacer")]]></Publish>
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="KilnDejaDlg" Order="1"><![CDATA[NOT Installed AND KILN_DEJA AND KILN_CHOIX<>"deplacer"]]></Publish>
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Order="2">Installed AND NOT PATCH</Publish>
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="2">Installed AND PATCH</Publish>
+
+      <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg">1</Publish>
+      <Publish Dialog="MaintenanceTypeDlg" Control="RepairButton" Event="NewDialog" Value="VerifyReadyDlg">1</Publish>
+      <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg">1</Publish>
+      <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg">1</Publish>
+
+      <!-- Kiln déjà installé (un autre produit du même UpgradeCode) : que faire ? -->
+      <Dialog Id="KilnDejaDlg" Width="370" Height="270" Title="!(loc.InstallDirDlg_Title)">
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)">
+          <Publish Event="NewDialog" Value="VerifyReadyDlg">KILN_CHOIX="mettre" AND NOT WIX_DOWNGRADE_DETECTED</Publish>
+          <Publish Event="NewDialog" Value="InstallDirDlg">KILN_CHOIX="deplacer" AND NOT WIX_DOWNGRADE_DETECTED</Publish>
+          <Publish Property="KILN_MESSAGE" Value="Kiln [KILN_ANCIEN_NUMERO], plus récent que celui de ce programme ([KILN_NUMERO]), est installé : ce programme ne peut que le réparer ou le désinstaller. Pour une autre version, prenez le programme de celle-ci.">(KILN_CHOIX="mettre" OR KILN_CHOIX="deplacer") AND WIX_DOWNGRADE_DETECTED</Publish>
+          <Publish Event="SpawnDialog" Value="KilnMessageDlg"><![CDATA[(KILN_CHOIX="mettre" OR KILN_CHOIX="deplacer") AND WIX_DOWNGRADE_DETECTED]]></Publish>
+          <Publish Event="NewDialog" Value="KilnConfirmerDlg">KILN_CHOIX="reparer" OR KILN_CHOIX="desinstaller"</Publish>
+        </Control>
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)">
+          <Publish Event="NewDialog" Value="WelcomeDlg">1</Publish>
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg">1</Publish>
+        </Control>
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="!(loc.InstallDirDlgBannerBitmap)" />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="280" Height="15" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Kiln est déjà installé" />
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="280" Height="15" Transparent="yes" NoPrefix="yes" Text="Que voulez-vous faire ?" />
+        <Control Id="Etat" Type="Text" X="20" Y="52" Width="330" Height="34" NoPrefix="yes" Text="Kiln [KILN_ANCIEN_NUMERO] est installé dans « [KILN_ANCIEN_DOSSIER] ». Ce programme installe Kiln [KILN_NUMERO]. Aucun de ces choix ne touche à vos réglages, à vos projets ni à vos sessions." />
+        <Control Id="Choix" Type="RadioButtonGroup" X="20" Y="90" Width="330" Height="140" Property="KILN_CHOIX">
+          <RadioButtonGroup Property="KILN_CHOIX">
+            <RadioButton Value="mettre" X="0" Y="0" Width="330" Height="30" Text="&amp;Mettre à jour ou réinstaller : Kiln [KILN_NUMERO] à la place de la version installée, dans le même dossier." />
+            <RadioButton Value="reparer" X="0" Y="34" Width="330" Height="30" Text="&amp;Réparer : remettre les fichiers de Kiln [KILN_ANCIEN_NUMERO] à l’identique, dans le même dossier." />
+            <RadioButton Value="deplacer" X="0" Y="68" Width="330" Height="30" Text="&amp;Déplacer : installer Kiln [KILN_NUMERO] dans un autre dossier, à choisir ; l’ancien dossier est vidé." />
+            <RadioButton Value="desinstaller" X="0" Y="102" Width="330" Height="30" Text="D&amp;ésinstaller Kiln de cet ordinateur ; vos réglages et vos projets restent dans « [AppDataFolder]RSDev »." />
+          </RadioButtonGroup>
+        </Control>
+      </Dialog>
+
+      <!-- Réparer ou désinstaller l'installée : la confirmation ; le travail se fait après « Terminer », par son paquet. -->
+      <Dialog Id="KilnConfirmerDlg" Width="370" Height="270" Title="!(loc.InstallDirDlg_Title)">
+        <Control Id="Reparer" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="&amp;Réparer">
+          <Condition Action="hide">KILN_CHOIX&lt;&gt;"reparer"</Condition>
+          <Condition Action="show">KILN_CHOIX="reparer"</Condition>
+          <Publish Property="KILN_EXTERNE" Value="reparer">1</Publish>
+          <Publish Property="WIXUI_EXITDIALOGOPTIONALTEXT" Value="À « Terminer », Windows Installer répare Kiln [KILN_ANCIEN_NUMERO] dans « [KILN_ANCIEN_DOSSIER] » : sa barre de progression s’ouvre, puis se ferme seule.">1</Publish>
+          <Publish Event="EndDialog" Value="Return">1</Publish>
+        </Control>
+        <Control Id="Desinstaller" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="&amp;Désinstaller">
+          <Condition Action="hide">KILN_CHOIX&lt;&gt;"desinstaller"</Condition>
+          <Condition Action="show">KILN_CHOIX="desinstaller"</Condition>
+          <Publish Property="KILN_EXTERNE" Value="desinstaller">1</Publish>
+          <Publish Property="WIXUI_EXITDIALOGOPTIONALTEXT" Value="À « Terminer », Windows Installer désinstalle Kiln [KILN_ANCIEN_NUMERO] : sa barre de progression s’ouvre, puis se ferme seule. Vos réglages et vos projets restent dans « [AppDataFolder]RSDev ».">1</Publish>
+          <Publish Event="EndDialog" Value="Return">1</Publish>
+        </Control>
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)">
+          <Publish Event="NewDialog" Value="KilnDejaDlg">1</Publish>
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg">1</Publish>
+        </Control>
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="!(loc.InstallDirDlgBannerBitmap)" />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="TitreReparer" Type="Text" X="15" Y="6" Width="280" Height="15" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Réparer Kiln [KILN_ANCIEN_NUMERO]">
+          <Condition Action="hide">KILN_CHOIX&lt;&gt;"reparer"</Condition>
+          <Condition Action="show">KILN_CHOIX="reparer"</Condition>
+        </Control>
+        <Control Id="TitreDesinstaller" Type="Text" X="15" Y="6" Width="280" Height="15" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Désinstaller Kiln [KILN_ANCIEN_NUMERO]">
+          <Condition Action="hide">KILN_CHOIX&lt;&gt;"desinstaller"</Condition>
+          <Condition Action="show">KILN_CHOIX="desinstaller"</Condition>
+        </Control>
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="280" Height="15" Transparent="yes" NoPrefix="yes" Text="Prêt" />
+        <Control Id="TexteReparer" Type="Text" X="25" Y="60" Width="320" Height="80" NoPrefix="yes" Text="Les fichiers de Kiln [KILN_ANCIEN_NUMERO] seront remis à l’identique dans « [KILN_ANCIEN_DOSSIER] », ses raccourcis aussi. Fermez Kiln avant de continuer.">
+          <Condition Action="hide">KILN_CHOIX&lt;&gt;"reparer"</Condition>
+          <Condition Action="show">KILN_CHOIX="reparer"</Condition>
+        </Control>
+        <Control Id="TexteDesinstaller" Type="Text" X="25" Y="60" Width="320" Height="80" NoPrefix="yes" Text="Kiln [KILN_ANCIEN_NUMERO] sera retiré de « [KILN_ANCIEN_DOSSIER] », avec ses raccourcis. Vos réglages et vos projets restent dans « [AppDataFolder]RSDev ». Fermez Kiln avant de continuer.">
+          <Condition Action="hide">KILN_CHOIX&lt;&gt;"desinstaller"</Condition>
+          <Condition Action="show">KILN_CHOIX="desinstaller"</Condition>
+        </Control>
+      </Dialog>
+
+      <!-- Un refus (le dossier, une version plus récente) : le texte de KILN_MESSAGE. -->
+      <Dialog Id="KilnMessageDlg" Width="300" Height="120" Title="!(loc.InstallDirDlg_Title)">
+        <Control Id="OK" Type="PushButton" X="122" Y="94" Width="56" Height="17" Default="yes" Cancel="yes" Text="!(loc.WixUIOK)">
+          <Publish Event="EndDialog" Value="Return">1</Publish>
+        </Control>
+        <Control Id="Icon" Type="Icon" X="15" Y="15" Width="24" Height="24" FixedSize="yes" IconSize="32" Text="!(loc.InvalidDirDlgIcon)" />
+        <Control Id="Text" Type="Text" X="48" Y="15" Width="240" Height="72" NoPrefix="yes" Text="[KILN_MESSAGE]" />
+      </Dialog>
+    </UI>
+    <UIRef Id="WixUI_Common" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLDIR" />
+    <Property Id="KILN_CHOIX" Value="mettre" />
+    <Property Id="KILN_NUMERO" Value="$(var.Version)" />
+    <CustomAction Id="LancerReparation" Property="KILN_MSIEXEC" ExeCommand="/famus [KILN_ANCIEN_PRODUIT] /passive /norestart" Return="asyncNoWait" />
+    <CustomAction Id="LancerDesinstallation" Property="KILN_MSIEXEC" ExeCommand="/x [KILN_ANCIEN_PRODUIT] /passive /norestart" Return="asyncNoWait" />
+    <InstallUISequence>
+      <Custom Action="LireInstallation" After="SetINSTALLDIR">1</Custom>
+      <!-- Réparer ou désinstaller l'installée : ce .msi n'installe rien (le paquet de l'installée s'en charge, à « Terminer »). -->
+      <ExecuteAction>NOT KILN_EXTERNE</ExecuteAction>
+    </InstallUISequence>
   </Product>
 </Wix>

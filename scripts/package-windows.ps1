@@ -53,7 +53,8 @@ Set-Content -Encoding ascii -Path target\windows\PAQUET -Value 'msi'
 Assert-Ok 'candle'
 $msi = "target\windows\$base.msi"
 # ICE38, 64 et 91 : propres à toute installation pour un seul utilisateur. ICE61 : le même numéro remplace (voulu).
-& "$wix\light.exe" -nologo -spdb -sice:ICE38 -sice:ICE61 -sice:ICE64 -sice:ICE91 -out $msi target\windows\kiln.wixobj
+# WixUIExtension : les fenêtres de progression, d'erreur et de fin du .msi, en français.
+& "$wix\light.exe" -nologo -spdb -ext "$wix\WixUIExtension.dll" -cultures:fr-fr -sice:ICE38 -sice:ICE61 -sice:ICE64 -sice:ICE91 -out $msi target\windows\kiln.wixobj
 Assert-Ok 'light'
 Remove-Item target\windows\kiln.wixobj, target\windows\PAQUET
 $hash = (Get-FileHash -Algorithm SHA256 $msi).Hash.ToLower()

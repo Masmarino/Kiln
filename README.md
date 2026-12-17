@@ -69,8 +69,10 @@ distribution**. L'assistant des outils installe avec `apt` et les installeurs of
 
 Téléchargez `Kiln-…-windows-x64-installation.exe` et lancez-le : l'installeur, repris de celui de SkollN, installe Kiln
 pour vous seul, sans droits d'administrateur, dans le dossier de votre choix, et sait ensuite le mettre à jour, le réparer,
-le déplacer et le désinstaller. Le `.msi` qu'il porte est aussi publié seul. Ni l'un ni l'autre n'est signé : Windows
-SmartScreen avertira. L'assistant des outils utilise `winget`.
+le déplacer et le désinstaller. C'est le seul installeur à lancer à la main. Le `.msi` qu'il porte est aussi publié
+seul, mais pour la mise à jour de l'application (qui l'installe sans fenêtre) et les déploiements en entreprise, comme
+chez SkollN ; ses fenêtres sont celles du `.msi` de SkollN, sans écran aux couleurs de Kiln.
+Ni l'un ni l'autre n'est signé : Windows SmartScreen avertira. L'assistant des outils utilise `winget`.
 
 Ils se construisent sur un PC Windows (les shaders de l'interface ne se compilent que là) avec
 `scripts\package-windows.ps1`, par un runner GitHub installé une fois sur ce PC. Il lui faut Rust 1.100, les outils C++ et
