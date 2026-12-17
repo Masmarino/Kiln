@@ -32,7 +32,7 @@ impl Workspace {
             None => root,
         };
         let name = spec.name;
-        let Some(program) = spec.find() else {
+        let Some(program) = spec.find_in(&root) else {
             return self.report(format!("{name} introuvable : {}", spec.install), cx);
         };
         let mut args: Vec<String> = spec.args.iter().map(|a| (*a).to_owned()).collect();
@@ -45,10 +45,19 @@ impl Workspace {
                 probes,
             ]);
         }
-        let (client, mut events) = match Client::spawn(
+        let effort = rsdev_core::lsp::effort::Effort::chosen(&self.state.server_effort);
+        let cores = rsdev_core::lsp::effort::cores();
+        let limits = rsdev_core::settings::limits_for(&self.state, name);
+        args.extend(effort.args(name, cores, limits));
+        let environment = effort.environment(name, cores, limits, &|variable| {
+            std::env::var(variable).ok()
+        });
+        let (client, mut events) = match Client::spawn_with(
             &program,
             &args.iter().map(String::as_str).collect::<Vec<_>>(),
             &root,
+            effort.priority(),
+            &environment,
         ) {
             Ok(spawned) => spawned,
             Err(error) => return self.report(format!("{name} : {error}"), cx),
@@ -80,6 +89,7 @@ impl Workspace {
             },
             _ => json!(null),
         };
+        let options = rsdev_core::lsp::effort::merged(options, effort.options(name, cores, limits));
         let task = cx.spawn(async move |this, cx| {
             let encoding = match server.initialize(&root, options).await {
                 Ok(encoding) => encoding,

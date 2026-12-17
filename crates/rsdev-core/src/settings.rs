@@ -9,14 +9,16 @@ use crate::state::State;
 pub enum Category {
     Appearance,
     Editor,
+    Performance,
     Quality,
     Security,
 }
 
 impl Category {
-    pub const ALL: [Category; 4] = [
+    pub const ALL: [Category; 5] = [
         Category::Appearance,
         Category::Editor,
+        Category::Performance,
         Category::Quality,
         Category::Security,
     ];
@@ -25,6 +27,7 @@ impl Category {
         match self {
             Category::Appearance => "Apparence",
             Category::Editor => "Éditeur",
+            Category::Performance => "Performances",
             Category::Quality => "Qualité du code",
             Category::Security => "Sécurité",
         }
@@ -75,6 +78,11 @@ const FONTS: &[(&str, &str)] = &[
     ("Monaco", "Monaco"),
     ("SF Mono", "SF Mono"),
     ("Courier New", "Courier New"),
+];
+const EFFORTS: &[(&str, &str)] = &[
+    ("normal", "Plein régime"),
+    ("balanced", "Équilibré"),
+    ("eco", "Économe"),
 ];
 const TABS: &[(&str, &str)] = &[("2", "2"), ("4", "4"), ("8", "8")];
 
@@ -141,6 +149,172 @@ const SETTINGS: &[Setting] = &[
         "Et noms de paramètres, donnés par le serveur de langage",
         Kind::Toggle,
         "inlay hints"
+    ),
+    setting!(
+        "server_effort",
+        Performance,
+        "Effort des serveurs de langage",
+        "Ce qu'ils prennent en cœurs et en mémoire pour analyser le projet : « Équilibré » laisse la moitié des cœurs à \
+         l'éditeur, « Économe » ménage la batterie. Les limites par langage, plus bas, le remplacent ; « Auto » \
+         laisse l'effort décider. Au prochain démarrage de chaque serveur",
+        Kind::Choice(EFFORTS),
+        "rust-analyzer indexation mémoire ram processeur cpu batterie énergie lent chauffe"
+    ),
+    setting!(
+        "limit_rust-analyzer_threads",
+        Performance,
+        "Cœurs",
+        "Ses fils d'analyse et de préchargement",
+        Kind::Number {
+            min: 0,
+            max: 64,
+            step: 1,
+            unit: ""
+        },
+        "rust fils threads processeur cpu rust-analyzer rust"
+    ),
+    setting!(
+        "limit_typescript_memory",
+        Performance,
+        "Mémoire",
+        "Au-delà, le serveur s'arrête",
+        Kind::Number {
+            min: 0,
+            max: 16384,
+            step: 256,
+            unit: "Mo"
+        },
+        "ram node typescript javascript tsserver typescript javascript"
+    ),
+    setting!(
+        "limit_angular_memory",
+        Performance,
+        "Mémoire",
+        "Au-delà, le serveur s'arrête",
+        Kind::Number {
+            min: 0,
+            max: 16384,
+            step: 256,
+            unit: "Mo"
+        },
+        "ram node ngserver ngserver angular"
+    ),
+    setting!(
+        "limit_vue_memory",
+        Performance,
+        "Mémoire",
+        "Au-delà, le serveur s'arrête",
+        Kind::Number {
+            min: 0,
+            max: 16384,
+            step: 256,
+            unit: "Mo"
+        },
+        "ram node vue"
+    ),
+    setting!(
+        "limit_svelte_memory",
+        Performance,
+        "Mémoire",
+        "Au-delà, le serveur s'arrête",
+        Kind::Number {
+            min: 0,
+            max: 16384,
+            step: 256,
+            unit: "Mo"
+        },
+        "ram node svelte"
+    ),
+    setting!(
+        "limit_pyright_memory",
+        Performance,
+        "Mémoire",
+        "Au-delà, le serveur s'arrête",
+        Kind::Number {
+            min: 0,
+            max: 16384,
+            step: 256,
+            unit: "Mo"
+        },
+        "ram node python pyright python"
+    ),
+    setting!(
+        "limit_jdtls_memory",
+        Performance,
+        "Mémoire",
+        "Tas maximal de la machine virtuelle",
+        Kind::Number {
+            min: 0,
+            max: 16384,
+            step: 256,
+            unit: "Mo"
+        },
+        "ram heap xmx jvm java jdtls java"
+    ),
+    setting!(
+        "limit_jdtls_threads",
+        Performance,
+        "Cœurs",
+        "Ceux de la machine virtuelle",
+        Kind::Number {
+            min: 0,
+            max: 64,
+            step: 1,
+            unit: ""
+        },
+        "fils threads processeur cpu java jdtls java"
+    ),
+    setting!(
+        "limit_kotlin_memory",
+        Performance,
+        "Mémoire",
+        "Tas maximal de la machine virtuelle",
+        Kind::Number {
+            min: 0,
+            max: 16384,
+            step: 256,
+            unit: "Mo"
+        },
+        "ram heap xmx jvm kotlin"
+    ),
+    setting!(
+        "limit_gopls_memory",
+        Performance,
+        "Mémoire",
+        "Limite souple : Go libère plus souvent la mémoire au lieu de s'arrêter",
+        Kind::Number {
+            min: 0,
+            max: 16384,
+            step: 256,
+            unit: "Mo"
+        },
+        "ram gomemlimit go gopls go"
+    ),
+    setting!(
+        "limit_gopls_threads",
+        Performance,
+        "Cœurs",
+        "GOMAXPROCS",
+        Kind::Number {
+            min: 0,
+            max: 64,
+            step: 1,
+            unit: ""
+        },
+        "fils threads processeur cpu go gopls go"
+    ),
+    setting!(
+        "limit_clangd_threads",
+        Performance,
+        "Cœurs",
+        "Ses travailleurs, aussi pour l'index de fond",
+        Kind::Number {
+            min: 0,
+            max: 64,
+            step: 1,
+            unit: ""
+        },
+        "fils threads processeur cpu c++ clangd c c++"
     ),
     setting!(
         "tab_size",
@@ -322,6 +496,50 @@ fn clamp(setting: &Setting, n: i64) -> i64 {
     }
 }
 
+/// La clé d'un réglage de limite dans l'état (`jdtls.memory`), si c'en est un : `limit_<serveur>_<threads|memory>`.
+fn limit_key(id: &str) -> Option<String> {
+    let (server, kind) = id.strip_prefix("limit_")?.rsplit_once('_')?;
+    matches!(kind, "threads" | "memory").then(|| format!("{server}.{kind}"))
+}
+
+/// Le langage d'un réglage de limite (« Java »), pour les regrouper dans l'écran des réglages.
+pub fn group(setting: &Setting) -> Option<&'static str> {
+    let key = limit_key(setting.id)?;
+    let (server, _) = key.split_once('.')?;
+    LANGUAGES
+        .iter()
+        .find(|(name, _)| *name == server)
+        .map(|(_, label)| *label)
+}
+
+const LANGUAGES: &[(&str, &str)] = &[
+    ("rust-analyzer", "Rust"),
+    ("typescript", "TypeScript et JavaScript"),
+    ("angular", "Angular"),
+    ("vue", "Vue"),
+    ("svelte", "Svelte"),
+    ("pyright", "Python"),
+    ("jdtls", "Java"),
+    ("kotlin", "Kotlin"),
+    ("gopls", "Go"),
+    ("clangd", "C et C++"),
+];
+
+/// Les limites fixées à la main pour `server` ; 0 laisse l'effort décider.
+pub fn limits_for(state: &State, server: &str) -> crate::lsp::effort::Limits {
+    let get = |kind: &str| {
+        state
+            .server_limits
+            .get(&format!("{server}.{kind}"))
+            .copied()
+            .unwrap_or(0)
+    };
+    crate::lsp::effort::Limits {
+        threads: get("threads"),
+        megabytes: get("memory"),
+    }
+}
+
 /// La valeur actuelle d'un réglage.
 pub fn get(state: &State, id: &str) -> Option<Value> {
     Some(match id {
@@ -339,6 +557,13 @@ pub fn get(state: &State, id: &str) -> Option<Value> {
         "code_size" => Value::Number(state.font_size.map_or(13, |s| s.round() as i64)),
         "ui_size" => Value::Number(state.ui_font_size.map_or(13, |s| s.round() as i64)),
         "hints" => Value::Bool(!state.hide_hints),
+        "server_effort" => Value::Text(state.server_effort.clone()),
+        id if limit_key(id).is_some() => {
+            let key = limit_key(id)?;
+            Value::Number(i64::from(
+                state.server_limits.get(&key).copied().unwrap_or(0),
+            ))
+        }
         "tab_size" => Value::Text(state.tab_size.to_string()),
         "hard_tabs" => Value::Bool(state.hard_tabs),
         "soft_wrap" => Value::Bool(state.soft_wrap),
@@ -379,6 +604,14 @@ pub fn set(state: &mut State, id: &str, value: Value) -> Result<(), String> {
         ("code_size", Value::Number(n)) => state.font_size = Some(clamp(setting, n) as f32),
         ("ui_size", Value::Number(n)) => state.ui_font_size = Some(clamp(setting, n) as f32),
         ("hints", Value::Bool(b)) => state.hide_hints = !b,
+        ("server_effort", Value::Text(t)) => state.server_effort = t,
+        (id, Value::Number(n)) if limit_key(id).is_some() => {
+            let key = limit_key(id).ok_or_else(|| format!("réglage inconnu : {id}"))?;
+            match clamp(setting, n) as u32 {
+                0 => state.server_limits.remove(&key),
+                limit => state.server_limits.insert(key, limit),
+            };
+        }
         ("tab_size", Value::Text(t)) => state.tab_size = t.parse().unwrap_or(4),
         ("hard_tabs", Value::Bool(b)) => state.hard_tabs = b,
         ("soft_wrap", Value::Bool(b)) => state.soft_wrap = b,
@@ -409,6 +642,8 @@ pub fn copy(from: &State, to: &mut State) {
     to.font_size = from.font_size;
     to.ui_font_size = from.ui_font_size;
     to.hide_hints = from.hide_hints;
+    to.server_effort.clone_from(&from.server_effort);
+    to.server_limits.clone_from(&from.server_limits);
     to.tab_size = from.tab_size;
     to.hard_tabs = from.hard_tabs;
     to.soft_wrap = from.soft_wrap;
@@ -445,6 +680,38 @@ pub fn reset(state: &mut State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_limit_setting_belongs_to_a_known_server_and_reaches_its_limits() {
+        let servers: Vec<_> = crate::lsp::SERVERS.iter().map(|s| s.name).collect();
+        let mut state = State::default();
+        let mut count = 0;
+        for setting in all().iter().filter(|s| s.id.starts_with("limit_")) {
+            let key =
+                limit_key(setting.id).unwrap_or_else(|| panic!("{} : clé illisible", setting.id));
+            let (server, kind) = key.split_once('.').unwrap();
+            assert!(
+                servers.contains(&server),
+                "{server} n'est pas un serveur de Kiln"
+            );
+            set(&mut state, setting.id, Value::Number(8)).unwrap();
+            let limits = limits_for(&state, server);
+            let value = if kind == "threads" {
+                limits.threads
+            } else {
+                limits.megabytes
+            };
+            assert_eq!(value, 8, "{}", setting.id);
+            count += 1;
+        }
+        assert!(count >= 10, "des limites manquent : {count}");
+        // Remettre à 0 efface la limite au lieu de la garder à 0.
+        for setting in all().iter().filter(|s| s.id.starts_with("limit_")) {
+            set(&mut state, setting.id, Value::Number(0)).unwrap();
+        }
+        assert!(state.server_limits.is_empty());
+        assert_eq!(limits_for(&state, "jdtls"), Default::default());
+    }
 
     #[test]
     fn every_setting_reads_back_what_was_written_and_stays_in_bounds() {

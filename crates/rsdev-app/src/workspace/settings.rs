@@ -93,11 +93,29 @@ impl Workspace {
                         ),
                 ),
             );
-        let rows: Vec<_> = visible
+        let rows: Vec<AnyElement> = visible
             .iter()
-            .map(|&(ix, setting)| {
+            .enumerate()
+            .flat_map(|(position, &(ix, setting))| {
                 let control = self.setting_control(ix, setting, cx);
-                v_flex()
+                let group = settings::group(setting);
+                let previous = position
+                    .checked_sub(1)
+                    .and_then(|p| settings::group(visible[p].1));
+                let mut elements: Vec<AnyElement> = Vec::new();
+                // Un intertitre par langage : les limites d'un même serveur se lisent ensemble.
+                if let Some(group) = group.filter(|g| !searching && Some(*g) != previous) {
+                    elements.push(
+                        div()
+                            .pt_5()
+                            .pb_1()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(cx.theme().primary)
+                            .child(group)
+                            .into_any_element(),
+                    );
+                }
+                let row = v_flex()
                     .py_3()
                     .gap_1()
                     .border_b_1()
@@ -107,7 +125,12 @@ impl Workspace {
                             div()
                                 .text_xs()
                                 .text_color(cx.theme().primary)
-                                .child(setting.category.label()),
+                                .child(match group {
+                                    Some(group) => {
+                                        format!("{} · {group}", setting.category.label())
+                                    }
+                                    None => setting.category.label().to_owned(),
+                                }),
                         )
                     })
                     .child(
@@ -128,7 +151,9 @@ impl Workspace {
                                     ),
                             )
                             .child(control),
-                    )
+                    );
+                elements.push(row.into_any_element());
+                elements
             })
             .collect();
         let title = if searching {
@@ -303,7 +328,12 @@ impl Workspace {
                             .text_center()
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("{n} {unit}")),
+                            // Un minimum de 0 veut dire « laisser l'effort décider ».
+                            .child(if n == 0 && min == 0 {
+                                "Auto".to_owned()
+                            } else {
+                                format!("{n} {unit}")
+                            }),
                     )
                     .child(key("setting-plus", "+", cx).on_click(cx.listener(
                         move |this, _, window, cx| {

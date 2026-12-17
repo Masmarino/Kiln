@@ -1,6 +1,7 @@
 //! Un client du Language Server Protocol, au-dessus de l'entrée et de la sortie d'un serveur.
 
 pub mod edit;
+pub mod effort;
 mod server;
 pub mod signature;
 pub mod uri;
@@ -94,6 +95,39 @@ impl Client {
         args: &[&str],
         root: &Path,
     ) -> io::Result<(Arc<Self>, UnboundedReceiver<Event>)> {
+        Self::spawn_with(program, args, root, crate::platform::Priority::Normal, &[])
+    }
+
+    /// Comme [`Client::spawn`], à la priorité `priority` ; si le programme de la priorité manque, sans elle.
+    pub fn spawn_with(
+        program: &Path,
+        args: &[&str],
+        root: &Path,
+        priority: crate::platform::Priority,
+        environment: &[(&str, String)],
+    ) -> io::Result<(Arc<Self>, UnboundedReceiver<Event>)> {
+        match Self::launch(program, args, root, priority, environment) {
+            Err(error) if priority != crate::platform::Priority::Normal && program.is_file() => {
+                let _ = error;
+                Self::launch(
+                    program,
+                    args,
+                    root,
+                    crate::platform::Priority::Normal,
+                    environment,
+                )
+            }
+            result => result,
+        }
+    }
+
+    fn launch(
+        program: &Path,
+        args: &[&str],
+        root: &Path,
+        priority: crate::platform::Priority,
+        environment: &[(&str, String)],
+    ) -> io::Result<(Arc<Self>, UnboundedReceiver<Event>)> {
         // Les serveurs écrits pour Node trouvent `node` à côté d'eux.
         let mut search: Vec<_> = program
             .parent()
@@ -103,10 +137,11 @@ impl Client {
         search.extend(std::env::split_paths(
             &std::env::var_os("PATH").unwrap_or_default(),
         ));
-        let mut command = crate::platform::command(program);
+        let mut command = crate::platform::command_with_priority(program, priority);
         if let Ok(path) = std::env::join_paths(search) {
             command.env("PATH", path);
         }
+        command.envs(environment.iter().map(|(k, v)| (k, v)));
         let mut child = command
             .args(args)
             .current_dir(root)

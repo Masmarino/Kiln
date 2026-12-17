@@ -14,6 +14,56 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
     command
 }
 
+/// La place qu'un programme de fond prend sur la machine, face à ce que la personne fait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Priority {
+    #[default]
+    Normal,
+    /// Un peu en retrait : l'interface passe d'abord, sans que le travail traîne.
+    Reduced,
+    /// Seulement ce que les autres laissent : les cœurs économes et le moins d'énergie.
+    Background,
+}
+
+/// Comme [`command`], à la priorité demandée ; les programmes qu'il lance la gardent. Sous macOS et Linux, un petit
+/// programme du système lance `program` (`taskpolicy`, `nice`), qui doit donc exister : sinon, voir [`command`].
+pub fn command_with_priority(program: impl AsRef<OsStr>, priority: Priority) -> Command {
+    #[cfg(windows)]
+    {
+        let mut command = command(program);
+        let class = match priority {
+            Priority::Normal => 0,
+            Priority::Reduced => 0x0000_4000, // BELOW_NORMAL_PRIORITY_CLASS
+            Priority::Background => 0x0000_0040, // IDLE_PRIORITY_CLASS
+        };
+        if class != 0 {
+            std::os::windows::process::CommandExt::creation_flags(
+                &mut command,
+                0x0800_0000 | class,
+            );
+        }
+        command
+    }
+    #[cfg(not(windows))]
+    {
+        let wrapper: &[&str] = match (priority, cfg!(target_os = "macos")) {
+            (Priority::Normal, _) => &[],
+            (Priority::Reduced, true) => &["taskpolicy", "-c", "utility"],
+            (Priority::Background, true) => &["taskpolicy", "-b"],
+            (Priority::Reduced, false) => &["nice", "-n", "10"],
+            (Priority::Background, false) => &["nice", "-n", "19"],
+        };
+        match wrapper.split_first() {
+            None => command(program),
+            Some((first, rest)) => {
+                let mut command = Command::new(first);
+                command.args(rest).arg(program);
+                command
+            }
+        }
+    }
+}
+
 /// Le dossier personnel : `HOME`, sinon celui de Windows.
 pub fn home() -> Option<PathBuf> {
     env::var_os("HOME")

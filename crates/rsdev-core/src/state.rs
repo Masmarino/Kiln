@@ -63,6 +63,11 @@ pub struct State {
     pub hide_sidebar: bool,
     /// Ne pas afficher les types inférés dans le code.
     pub hide_hints: bool,
+    /// L'effort permis aux serveurs de langage : `normal`, `balanced` ou `eco` (voir `lsp::effort`).
+    pub server_effort: String,
+    /// Les limites fixées à la main, par serveur et par ressource (`jdtls.memory`, `gopls.threads`) ; absente ou 0 : celle
+    /// de l'effort.
+    pub server_limits: BTreeMap<String, u32>,
     /// Suivre le thème clair ou sombre du système (`light` ne sert alors que d'état de repli).
     pub follow_system: bool,
     /// La police du code, si elle n'est pas celle du thème.
@@ -113,6 +118,8 @@ impl Default for State {
             autosave: false,
             hide_sidebar: false,
             hide_hints: false,
+            server_effort: "balanced".into(),
+            server_limits: BTreeMap::new(),
             follow_system: false,
             font_family: None,
             ui_font_size: None,

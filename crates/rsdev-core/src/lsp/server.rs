@@ -217,14 +217,31 @@ pub fn server_for(path: &Path) -> Option<(&'static Spec, &'static str)> {
     })
 }
 
-/// Vrai si le programme répond : le relais de rustup existe même quand le composant manque.
-fn works(program: &Path) -> bool {
-    crate::platform::command(program)
+/// Vrai si le programme répond, dans `dir` : le relais de rustup existe même quand le composant manque, et un projet
+/// qui fixe sa chaîne (`rust-toolchain.toml`) n'a pas forcément `rust-analyzer` dans celle-ci.
+fn works(program: &Path, dir: Option<&Path>) -> bool {
+    let mut command = crate::platform::command(program);
+    if let Some(dir) = dir {
+        command.current_dir(dir);
+    }
+    command
         .arg("--version")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|s| s.success())
+}
+
+/// Le `rust-analyzer` de la chaîne par défaut de rustup, hors de tout dossier qui fixe une autre chaîne.
+fn default_rust_analyzer() -> Option<PathBuf> {
+    let output = crate::platform::command("rustup")
+        .args(["which", "rust-analyzer"])
+        .current_dir(std::env::temp_dir())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let path = PathBuf::from(String::from_utf8(output.stdout).ok()?.trim());
+    (output.status.success() && path.is_file() && works(&path, None)).then_some(path)
 }
 
 /// Les dossiers où chercher : le `PATH`, puis les emplacements usuels, qu'une application
@@ -370,8 +387,23 @@ pub fn angular_probes(root: &Path) -> Vec<String> {
 }
 
 impl Spec {
+    /// Le programme à lancer pour le projet `root` : comme [`Spec::find`], mais `rust-analyzer` est essayé dans le
+    /// dossier du projet. Si la chaîne que celui-ci fixe n'a pas le composant, on prend celui de la chaîne par défaut,
+    /// qui sait analyser un projet plus ancien.
+    pub fn find_in(&self, root: &Path) -> Option<PathBuf> {
+        self.search(Some(root)).or_else(|| {
+            (self.name == "rust-analyzer")
+                .then(default_rust_analyzer)
+                .flatten()
+        })
+    }
+
     /// Le programme à lancer. `RSDEV_RUST_ANALYZER` et ses semblables l'emportent.
     pub fn find(&self) -> Option<PathBuf> {
+        self.search(None)
+    }
+
+    fn search(&self, root: Option<&Path>) -> Option<PathBuf> {
         let variable = format!("RSDEV_{}", self.name.to_uppercase().replace('-', "_"));
         if let Some(path) = env::var_os(variable) {
             return Some(path.into());
@@ -383,7 +415,7 @@ impl Spec {
                     .into_iter()
                     .map(move |name| d.join(name))
             })
-            .find(|p| p.is_file() && (self.name != "rust-analyzer" || works(p)))
+            .find(|p| p.is_file() && (self.name != "rust-analyzer" || works(p, root)))
     }
 }
 
@@ -414,6 +446,22 @@ mod tests {
             project_dir(&root.join("tools/crates/a"), &file, "Cargo.toml"),
             Some(root.join("tools/crates/a"))
         );
+    }
+
+    /// Un faux `rust-analyzer` qui, comme le relais de rustup, échoue dans un dossier dont la chaîne n'a pas le composant.
+    #[cfg(unix)]
+    #[test]
+    fn rust_analyzer_is_tried_in_the_project_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("rust-analyzer");
+        std::fs::write(&program, "#!/bin/sh\n[ ! -f sans-composant ]\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let pinned = dir.path().join("projet");
+        std::fs::create_dir(&pinned).unwrap();
+        std::fs::write(pinned.join("sans-composant"), "").unwrap();
+        assert!(works(&program, Some(dir.path())));
+        assert!(!works(&program, Some(&pinned)));
     }
 
     #[test]
