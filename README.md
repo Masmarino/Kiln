@@ -708,6 +708,12 @@ Les reproches qu'on fait aux IDE d'aujourd'hui, un par un, et où en est Kiln. �
 
 Les mesures se relancent : `scripts/mesurer.sh [projet] [fichier]` (avec `RSDEV_EFFORT=normal|balanced|eco`) ouvre le projet dans une fenêtre jetable à l'état à part et relève mémoire et processeur de Kiln et de ses serveurs. Celles du tableau viennent d'un Mac Apple Silicon et du dépôt de Kiln, un projet lourd ; elles varient d'un passage à l'autre, et personne n'a comparé Kiln à un autre éditeur sur la même machine.
 
+## Licence
+
+Le code de Kiln est sous **MIT OU Apache-2.0**, au choix (`LICENSE-MIT`, `LICENSE-APACHE`). Exception : `rsdev-services` et
+`rsdev-cli`, repris de Switchboard, sont sous GPL-3.0 (`LICENSE` dans chaque dossier) ; comme l'application les lie, le
+binaire distribué est de fait sous GPL-3.0.
+
 ## Développer
 
 Il faut **Rust 1.100** ou plus récent (`rustup update stable`).
