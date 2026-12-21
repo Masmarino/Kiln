@@ -1,0 +1,10 @@
+[package]
+name = "zbus_names"
+version = "4.99.0"
+edition = "2021"
+description = "Relais de zbus_names vers zbus 6"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+zbus6 = { package = "zbus", version = "6.8", default-features = false }

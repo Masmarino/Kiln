@@ -1,0 +1,18 @@
+# Copie d'`atspi-proxies` 0.13.0 (projet Odilia, MIT ou Apache-2.0), adaptée à `zbus` 6. Voir vendor/README.md.
+[package]
+name = "atspi-proxies"
+version = "0.13.99"
+edition = "2021"
+description = "AT-SPI2 proxies to query or manipulate UI objects"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/odilia-app/atspi"
+publish = false
+
+[dependencies]
+atspi-common = { version = "0.13.99", default-features = false, features = ["zbus"] }
+serde = { version = "1.0", default-features = false, features = ["derive"] }
+zbus = { version = "5.99", default-features = false }
+
+[lints.rust]
+deprecated = "allow"
+unexpected_cfgs = "allow"

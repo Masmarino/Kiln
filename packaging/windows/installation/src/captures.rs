@@ -20,7 +20,7 @@ pub fn capturer(
     let mut cx = HeadlessAppContext::with_platform(
         plateforme.text_system(),
         Arc::new(crate::ressources::Ressources),
-        || gpui_platform::current_headless_renderer(),
+        gpui_platform::current_headless_renderer,
     );
     cx.allow_parking();
     cx.update(|cx| {

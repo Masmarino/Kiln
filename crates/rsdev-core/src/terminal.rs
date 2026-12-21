@@ -398,6 +398,12 @@ mod tests {
             Terminal::spawn_command(Path::new("/"), "/bin/sh".into(), vec!["-c".into(), script])
                 .unwrap();
         block_on(async { while signals.next().await.is_some_and(|s| s != Signal::Exited) {} });
+        // La fin du programme peut être annoncée avant que sa dernière sortie soit à l'écran.
+        let start = std::time::Instant::now();
+        while terminal.screen()[0].len() < 2 && start.elapsed() < std::time::Duration::from_secs(10)
+        {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         let first = &terminal.screen()[0];
         assert_eq!(
             (first[0].text.as_str(), first[0].foreground),

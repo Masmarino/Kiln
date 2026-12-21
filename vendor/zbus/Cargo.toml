@@ -1,0 +1,21 @@
+[package]
+name = "zbus"
+version = "5.99.0"
+edition = "2021"
+description = "Relais de zbus 5 vers 6"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[features]
+default = ["async-io", "blocking-api"]
+async-io = ["zbus6/default-rt"]
+async-fs = []
+blocking-api = []
+p2p = ["zbus6/p2p"]
+tokio = ["zbus6/tokio"]
+option-as-array = ["zbus6/option-as-array"]
+url = ["zbus6/url"]
+uuid = ["zbus6/uuid"]
+
+[dependencies]
+zbus6 = { package = "zbus", version = "6.8", default-features = false, features = ["comms", "proxy", "service", "object-manager"] }

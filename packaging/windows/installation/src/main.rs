@@ -226,11 +226,13 @@ fn main() {
                     cx.new(|cx| Installation::new(depart, window, cx))
                 },
             );
-            if let Err(e) = ouverte {
-                eprintln!("la fenêtre ne s'ouvre pas : {e}");
-                cx.quit();
-                return;
-            }
+            cx.spawn(async move |cx| {
+                if let Err(e) = ouverte.await {
+                    eprintln!("la fenêtre ne s'ouvre pas : {e}");
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
             // La fenêtre fermée (par Windows, Alt + F4 hors d'une opération) : l'installeur aussi, son .msi temporaire effacé.
             cx.on_window_closed(|cx, _| {
                 #[cfg(windows)]

@@ -30,6 +30,7 @@
     "SECRET-URL-CREDENTIALS|crates/rsdev-core/src/security/code.rs|\"Une adresse `sc…` livre le mot de passe à quiconque lit le code ou les journaux. Passez-le par la configuration.\",",
     "SECRET-URL-CREDENTIALS|crates/rsdev-core/src/security/code.rs|ids(\"x\", \"DB=po…:5432/app\"),",
     "SECRET-URL-CREDENTIALS|docs/reference.md|Oracle (`or…:1521/service` ; hors du poste, la connexion passe en TLS, `tcps`, que le",
+    "SECRET-URL-CREDENTIALS|docs/reference.md|Oracle (`or…:1521/service`) : mêmes grille, écriture et garde-fous, essayé sur un",
     "SECRET-URL-CREDENTIALS|docs/reference.md|SQL Server (`sq…:1433/base`, aussi `mssql://`) : mêmes grille, écriture et"
   ]
 }

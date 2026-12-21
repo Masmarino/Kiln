@@ -125,6 +125,8 @@ pub fn stripe_button(
     let theme = cx.theme();
     div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(crate::appearance::keys(tip))
         .relative()
         .flex()
         .items_center()

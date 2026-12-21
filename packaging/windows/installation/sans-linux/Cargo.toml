@@ -1,0 +1,14 @@
+[package]
+name = "gpui-pre-linux"
+version = "0.3.16"
+edition = "2021"
+description = "La partie Linux de GPUI, vide : l'installeur n'existe que pour Windows"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[features]
+default = ["wayland", "x11"]
+screen-capture = []
+test-support = []
+wayland = []
+x11 = []

@@ -4,6 +4,8 @@ members = [
     "crates/rsdev-app",
     "crates/rsdev-services",
     "crates/rsdev-cli",
+    # Ses tests passent avec les autres.
+    "vendor/ttf-parser",
 ]
 resolver = "3"
 
@@ -20,6 +22,16 @@ debug = "line-tables-only"
 debug = false
 opt-level = 1
 
-# `paste` n'est plus maintenue : voir vendor/paste.
+# Des paquets qui ne sont plus maintenus, demandés par d'autres : chacun est relayé vers son successeur (voir vendor/).
 [patch.crates-io]
+accesskit_atspi_common = { path = "vendor/accesskit_atspi_common" }
+accesskit_unix = { path = "vendor/accesskit_unix" }
+atspi-common = { path = "vendor/atspi-common" }
+atspi-proxies = { path = "vendor/atspi-proxies" }
+fontdb = { path = "vendor/fontdb" }
+gpui_platform_linux = { path = "vendor/gpui_platform_linux" }
 paste = { path = "vendor/paste" }
+ttf-parser = { path = "vendor/ttf-parser" }
+zbus = { path = "vendor/zbus" }
+zbus_names = { path = "vendor/zbus_names" }
+zvariant = { path = "vendor/zvariant" }

@@ -1,0 +1,25 @@
+# Copie d'`accesskit_atspi_common` 0.19.1 (projet AccessKit, MIT ou Apache-2.0), sources inchangées : les types dérivés de
+# `zbus` 6 cherchent `zbus` parmi les dépendances, que l'originale ne nomme pas. Voir vendor/README.md.
+[package]
+name = "accesskit_atspi_common"
+version = "0.19.99"
+edition = "2024"
+description = "AccessKit UI accessibility infrastructure: core AT-SPI translation layer"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/AccessKit/accesskit"
+publish = false
+
+[features]
+simplified-api = []
+
+[dependencies]
+accesskit = "0.24.1"
+accesskit_consumer = "0.38.0"
+atspi-common = { version = "0.13.99", default-features = false }
+phf = { version = "0.13.1", features = ["macros"] }
+serde = "1.0"
+zbus = { version = "5.99", default-features = false }
+zvariant = { version = "5.99", default-features = false }
+
+[lints.rust]
+deprecated = "allow"

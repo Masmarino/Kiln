@@ -1,0 +1,29 @@
+# Copie d'`atspi-common` 0.13.0 (projet Odilia, MIT ou Apache-2.0), adaptée à `zbus` 6 : l'originale repose sur `zvariant` et
+# `zbus_names`, qui ne sont plus maintenues à part. Voir vendor/README.md pour les lignes changées.
+[package]
+name = "atspi-common"
+version = "0.13.99"
+edition = "2021"
+description = "Primitive types used for sending and receiving Linux accessibility events."
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/odilia-app/atspi"
+publish = false
+
+[features]
+default = ["wrappers", "zbus"]
+wrappers = []
+zbus = ["dep:zbus"]
+
+[dependencies]
+enumflags2 = "0.7.9"
+serde = "1.0.200"
+static_assertions = "1.1.0"
+zbus = { version = "5.99", default-features = false, features = ["async-io"], optional = true }
+zbus-lockstep = "0.8"
+zbus-lockstep-macros = "0.8"
+zbus_names = "4.99"
+zvariant = "5.99"
+
+[lints.rust]
+deprecated = "allow"
+unexpected_cfgs = "allow"

@@ -1,0 +1,16 @@
+[package]
+name = "zvariant"
+version = "5.99.0"
+edition = "2021"
+description = "Relais de zvariant vers zbus 6"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[features]
+default = []
+option-as-array = ["zbus6/option-as-array"]
+url = ["zbus6/url"]
+uuid = ["zbus6/uuid"]
+
+[dependencies]
+zbus6 = { package = "zbus", version = "6.8", default-features = false }

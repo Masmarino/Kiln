@@ -12,15 +12,15 @@ description = "L'installeur de Kiln pour Windows : une petite application GPUI a
 publish = false
 
 [dependencies]
-gabarit-gpui = { git = "https://github.com/Masmarino/Gabarit", rev = "6f05b7cec50afc6566aba41e3ba52c5b23ce538b" }
+gabarit-gpui = { git = "https://github.com/Masmarino/Gabarit", rev = "ec621e74f8907204e3d3e0a8455f893f3f2de625" }
 # GPUI, à la même version exacte que Gabarit. `windows-manifest` pose le manifeste Windows : jamais de droits
 # d'administrateur, net sur chaque écran.
-gpui = { package = "gpui-pre", version = "=0.3.12" }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["font-kit"] }
+gpui = { package = "gpui-pre", version = "=0.3.16" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", features = ["font-kit"] }
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 
 [features]
-# Les écrans d'essai dessinés en image (`--ecran accueil --capture accueil.png`, Mac et Linux).
+# Les écrans d'essai dessinés en image (`--ecran accueil --capture accueil.png`, sur Mac).
 captures = ["gpui/test-support", "gpui_platform/test-support", "dep:image"]
 
 [target.'cfg(windows)'.dependencies]
@@ -42,6 +42,10 @@ panic = "abort"
 [lints.clippy]
 type_complexity = "allow"
 
-# `paste` n'est plus maintenue : voir vendor/paste.
+# Des paquets qui ne sont plus maintenus, relayés vers leur successeur (voir vendor/README.md) ; la partie Linux de GPUI, qui
+# en amène trois autres et n'est jamais compilée ici, est remplacée par une coquille.
 [patch.crates-io]
+fontdb = { path = "../../../vendor/fontdb" }
+gpui-pre-linux = { path = "sans-linux" }
 paste = { path = "../../../vendor/paste" }
+ttf-parser = { path = "../../../vendor/ttf-parser" }
