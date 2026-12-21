@@ -12,7 +12,7 @@ use futures::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Agent, End, Event, Request, Workcopy, run};
+use super::{Agent, End, Event, Request, Workcopy, controles::Checks, run};
 
 const FILE: &str = "tache.json";
 /// Le journal gardé : de quoi comprendre, pas de quoi remplir le disque.
@@ -45,6 +45,9 @@ pub struct Record {
     pub started: u64,
     pub seconds: u64,
     pub journal: Vec<Line>,
+    /// Ce que les contrôles ont dit, une fois la tâche finie.
+    #[serde(default)]
+    pub checks: Option<Checks>,
 }
 
 pub fn now() -> u64 {
@@ -63,6 +66,7 @@ impl Record {
             started: now(),
             seconds: 0,
             journal: Vec::new(),
+            checks: None,
         }
     }
 

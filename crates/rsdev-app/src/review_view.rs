@@ -60,6 +60,8 @@ pub struct ReviewView {
     root: PathBuf,
     copy: Workcopy,
     title: String,
+    /// Ce qu'ont dit les contrôles, et si c'est inquiétant.
+    note: Option<(String, bool)>,
     changes: Option<Vec<Change>>,
     selected: usize,
     rows: Vec<Row>,
@@ -80,11 +82,18 @@ fn borrowed(pick: &Pick) -> Vec<(&Change, Option<&[usize]>)> {
 }
 
 impl ReviewView {
-    pub fn new(root: PathBuf, copy: Workcopy, title: String, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        root: PathBuf,
+        copy: Workcopy,
+        title: String,
+        note: Option<(String, bool)>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut view = Self {
             root,
             copy,
             title,
+            note,
             changes: None,
             selected: 0,
             rows: Vec::new(),
@@ -312,10 +321,17 @@ impl ReviewView {
                             .child(self.title.clone()),
                     )
                     .child(
-                        div()
+                        h_flex()
+                            .gap_3()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child(left),
+                            .child(left)
+                            .children(self.note.clone().map(|(note, worrying)| {
+                                div()
+                                    .truncate()
+                                    .when(worrying, |d| d.text_color(cx.theme().warning))
+                                    .child(format!("Contrôles : {note}"))
+                            })),
                     ),
             )
             .when(!self.undos.is_empty(), |d| {
@@ -717,8 +733,8 @@ mod tests {
         fs::write(copy.dir.join("a.txt"), "UN\ndeux\nTROIS\n").unwrap();
         fs::write(copy.dir.join("b.txt"), "neuf\n").unwrap();
 
-        let (view, cx) =
-            cx.add_window_view(|_, cx| ReviewView::new(root.clone(), copy, "Essai".into(), cx));
+        let (view, cx) = cx
+            .add_window_view(|_, cx| ReviewView::new(root.clone(), copy, "Essai".into(), None, cx));
         let opened = Rc::new(RefCell::new(Vec::new()));
         let seen = opened.clone();
         let _events = cx.update(|_, cx| {

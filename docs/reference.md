@@ -311,6 +311,14 @@ panneau.
 - **Ce qui reste ouvert** : le réseau. L'agent joint Internet et les serveurs de votre poste, dont une base sur `localhost`.
 - Le projet doit être approuvé, et l'envoi de son code à Anthropic accepté, une fois par projet.
 - Fermer Kiln, ou changer de projet, arrête les tâches en cours. On les retrouve, arrêtées, au lancement suivant.
+- **Contrôles** : une tâche finie est contrôlée avant d'être relue, et on peut les arrêter ou les relancer.
+  - *Audit* : les constats de l'audit de sécurité absents au départ, et eux seuls.
+  - *Dépendances* : celles qui sont nouvelles ou changent de version, avec leurs failles connues. Leurs noms et versions sont
+    envoyés à OSV.dev ; rien n'est envoyé s'il n'y en a pas.
+  - *Tests* : `cargo test`, le script `test` de `package.json` (sinon `node --test`), `go test`, Maven, Gradle et pytest, à la
+    racine du projet seulement. Ils tournent dans l'enclos, sans le jeton de l'agent, 20 minutes au plus. Les paquets npm
+    manquants y sont installés d'après le verrou, sans leurs scripts. Ce que les tests écrivent est effacé.
+  - Kiln ne sait pas si un test échouait déjà avant la tâche.
 - **Relire** : les fichiers changés, bloc par bloc. *Reprendre* écrit dans le projet, sans commit ni index ; *Refuser* retire
   le changement de la copie. Un seul bloc, un fichier ou tout ; « Annuler le dernier geste » revient en arrière tant que la
   relecture est ouverte et que les fichiers n'ont pas changé depuis. Les versions passent aussi dans l'historique local.

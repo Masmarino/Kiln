@@ -417,6 +417,34 @@ pub(super) const ATTRIBUTES: &str =
 impl Workcopy {
     /// Ce qu'il reste à relire.
     pub fn changes(&self) -> Result<Vec<Change>, String> {
+        self.changes_from("HEAD")
+    }
+
+    /// L'état de la copie en ce moment, gardé dans le suivi.
+    pub(super) fn snapshot(&self) -> Result<String, String> {
+        let _index = self.stage(&["add", "--all"])?;
+        let tree = self.track(&["write-tree"])?;
+        Ok(String::from_utf8_lossy(&tree).trim().to_owned())
+    }
+
+    /// Sort un état du suivi dans un dossier jetable.
+    pub(super) fn export(&self, state: &str) -> Result<tempfile::TempDir, String> {
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let index = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let index = index.path().join("index");
+        self.track_with(&["read-tree", state], None, Some(&index))?;
+        let prefix = format!("--prefix={}/", dir.path().display());
+        self.track_with(&["checkout-index", "--all", &prefix], None, Some(&index))?;
+        Ok(dir)
+    }
+
+    /// Git ignore ce chemin dans la copie.
+    pub(super) fn ignores(&self, path: &str) -> bool {
+        self.track(&["check-ignore", "--quiet", "--", path]).is_ok()
+    }
+
+    /// Ce qui sépare la copie d'un état du suivi.
+    pub(super) fn changes_from(&self, state: &str) -> Result<Vec<Change>, String> {
         let info = self.place.join("suivi.git").join("info");
         fs::create_dir_all(&info)
             .and_then(|()| fs::write(info.join("attributes"), ATTRIBUTES))
@@ -429,7 +457,7 @@ impl Workcopy {
             "--no-abbrev",
             "--no-renames",
             "-z",
-            "HEAD",
+            state,
         ])?;
         let raw = String::from_utf8_lossy(&raw);
         let mut parts = raw.split('\0');

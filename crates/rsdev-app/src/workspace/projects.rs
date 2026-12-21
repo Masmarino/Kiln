@@ -274,8 +274,10 @@ impl Workspace {
                 }
             }
             AtelierEvent::Notice(message) => self.report(message.clone(), cx),
-            AtelierEvent::Review(id, copy, title) => {
-                self.show_review(id.clone(), copy.clone(), title.clone(), window, cx)
+            AtelierEvent::Review(id, copy, title, checks) => {
+                let note = checks.as_ref().map(|c| (c.summary(), c.worrying()));
+                let copy = copy.clone();
+                self.show_review(id.clone(), copy, title.clone(), note, window, cx)
             }
         }
     }
@@ -286,13 +288,14 @@ impl Workspace {
         id: String,
         copy: rsdev_core::atelier::Workcopy,
         title: String,
+        note: Option<(String, bool)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(root) = self.root.clone() else {
             return;
         };
-        let view = cx.new(|cx| ReviewView::new(root.clone(), copy, title, cx));
+        let view = cx.new(|cx| ReviewView::new(root.clone(), copy, title, note, cx));
         let subscription = cx.subscribe_in(&view, window, move |this, view, event, window, cx| {
             match event {
                 ReviewEvent::Take(pick) => {

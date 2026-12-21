@@ -50,7 +50,7 @@ fn installed(dir: &Path) -> bool {
             .is_some_and(|m| m["version"] == ADAPTER_VERSION)
 }
 
-fn on_path(name: &str) -> Option<PathBuf> {
+pub(super) fn on_path(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
         .map(|dir| dir.join(name))
         .find(|p| p.is_file())

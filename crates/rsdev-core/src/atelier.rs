@@ -7,6 +7,7 @@
 //! L'agent et ses commandes sont enfermés (voir [`enclos`]). Kiln suit la copie depuis un dépôt à part, que l'agent ne voit
 //! pas : lancer Git dans la copie obéirait à une configuration qu'il a pu écrire, donc hors de l'enclos.
 
+pub mod controles;
 pub mod enclos;
 pub mod outils;
 pub mod relecture;

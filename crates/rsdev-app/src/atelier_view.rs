@@ -17,6 +17,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rsdev_core::atelier::{
     Agent, Request, Workcopy,
+    controles::{self, Added, Checks, Outcome, Run},
     outils::{self, Missing},
     taches::{self, Line, Record, Signal, State},
 };
@@ -33,14 +34,21 @@ pub enum AtelierEvent {
     Consent,
     /// À dire même si le panneau est fermé.
     Notice(String),
-    /// Relire les changements de cette tâche : son nom, sa copie, son titre.
-    Review(String, Workcopy, String),
+    /// Relire les changements de cette tâche : son nom, sa copie, son titre et ses contrôles.
+    Review(String, Workcopy, String, Option<Checks>),
 }
 
 /// Une tâche en cours : les accords qu'elle attend, dans l'ordre. La lâcher l'arrête et refuse le reste.
 struct Running {
     asked: VecDeque<(Request, oneshot::Sender<bool>)>,
     _stop: oneshot::Sender<()>,
+    _reading: Task<()>,
+}
+
+/// Des contrôles en cours, et l'étape où ils en sont. Les lâcher les arrête.
+struct Checking {
+    step: String,
+    stop: Option<oneshot::Sender<()>>,
     _reading: Task<()>,
 }
 
@@ -60,6 +68,9 @@ pub struct Atelier {
     records: Vec<Record>,
     running: HashMap<String, Running>,
     changes: HashMap<String, Changes>,
+    controls: HashMap<String, Checking>,
+    /// La commande dont on lit la sortie.
+    unfolded: Option<(String, usize)>,
     /// La tâche montrée ; aucune : le formulaire d'une nouvelle.
     selected: Option<String>,
     /// La suppression demandée une première fois.
@@ -72,6 +83,7 @@ impl EventEmitter<AtelierEvent> for Atelier {}
 
 fn duration(seconds: u64) -> String {
     match seconds {
+        0 => "moins d'une seconde".to_owned(),
         s if s < 60 => format!("{s} s"),
         s if s < 3600 => format!("{} min", s / 60),
         s => format!("{} h {:02}", s / 3600, s % 3600 / 60),
@@ -96,6 +108,8 @@ impl Atelier {
             records: Vec::new(),
             running: HashMap::new(),
             changes: HashMap::new(),
+            controls: HashMap::new(),
+            unfolded: None,
             selected: None,
             confirming: None,
             prompt: cx.new(|cx| {
@@ -114,6 +128,7 @@ impl Atelier {
     /// Change de projet. Les tâches en cours de l'ancien s'arrêtent : on ne suit pas ce qu'on ne montre plus.
     pub fn set_project(&mut self, root: PathBuf) {
         self.running.clear();
+        self.controls.clear();
         self.changes.clear();
         self.records.clear();
         self.selected = None;
@@ -126,6 +141,7 @@ impl Atelier {
         self.trusted = trusted;
         if !trusted {
             self.running.clear();
+            self.controls.clear();
         }
     }
 
@@ -154,7 +170,7 @@ impl Atelier {
                         .cloned()
                         .collect();
                     for record in review {
-                        self.read_changes(&record, cx);
+                        self.read_changes(&record, false, cx);
                     }
                 }
                 Err(error) => self.error = Some(error.into()),
@@ -296,27 +312,92 @@ impl Atelier {
         };
         record.seconds = taches::now().saturating_sub(record.started);
         record.state = state;
-        let said = match &record.state {
-            State::Review => "est à relire",
-            State::Failed(_) => "a échoué",
-            _ => "est arrêtée",
-        };
-        cx.emit(AtelierEvent::Notice(format!(
-            "Atelier : « {} » {said}",
-            record.title()
-        )));
+        // Finie : c'est après les contrôles qu'on le dit.
+        let done = record.state == State::Review;
+        if !done {
+            let said = match &record.state {
+                State::Failed(_) => "a échoué",
+                _ => "est arrêtée",
+            };
+            cx.emit(AtelierEvent::Notice(format!(
+                "Atelier : « {} » {said}",
+                record.title()
+            )));
+        }
         let record = record.clone();
         if let Some(store) = &self.store
             && let Err(error) = record.save(store)
         {
             self.error = Some(format!("Tâche non enregistrée : {error}").into());
         }
-        self.read_changes(&record, cx);
+        self.read_changes(&record, done, cx);
         cx.notify();
     }
 
-    /// Lit ce que l'agent a changé, hors du fil de l'interface.
-    fn read_changes(&mut self, record: &Record, cx: &mut Context<Self>) {
+    /// Audit, dépendances et tests sur la copie, avant la relecture.
+    fn control(&mut self, id: &str, cx: &mut Context<Self>) {
+        let record = self.records.iter().find(|r| r.id == id);
+        let copy = record
+            .zip(self.store.as_ref())
+            .and_then(|(r, s)| r.workcopy(s));
+        let (Some(copy), true) = (copy, self.trusted) else {
+            return;
+        };
+        let controles::Checking { mut signals, stop } = controles::start(copy);
+        let key = id.to_owned();
+        let reading = cx.spawn(async move |this, cx| {
+            while let Some(signal) = signals.next().await {
+                let kept = this.update(cx, |this, cx| {
+                    match signal {
+                        controles::Signal::Step(step) => {
+                            if let Some(checking) = this.controls.get_mut(&key) {
+                                checking.step = step;
+                            }
+                        }
+                        controles::Signal::Done(checks) => this.controlled(&key, *checks, cx),
+                    }
+                    cx.notify();
+                });
+                if kept.is_err() {
+                    break;
+                }
+            }
+        });
+        self.controls.insert(
+            id.to_owned(),
+            Checking {
+                step: "Contrôles".into(),
+                stop: Some(stop),
+                _reading: reading,
+            },
+        );
+        self.unfolded = None;
+        cx.notify();
+    }
+
+    fn controlled(&mut self, id: &str, checks: Checks, cx: &mut Context<Self>) {
+        // La tâche de lecture est celle qui nous appelle : elle finit seule, on ne la coupe pas.
+        if let Some(checking) = self.controls.remove(id) {
+            checking._reading.detach();
+        }
+        let Some(record) = self.records.iter_mut().find(|r| r.id == id) else {
+            return;
+        };
+        cx.emit(AtelierEvent::Notice(format!(
+            "Atelier : « {} » est à relire, {}",
+            record.title(),
+            checks.summary()
+        )));
+        record.checks = Some(checks);
+        if let Some(store) = &self.store
+            && let Err(error) = record.save(store)
+        {
+            self.error = Some(format!("Contrôles non enregistrés : {error}").into());
+        }
+    }
+
+    /// Lit ce que l'agent a changé, hors du fil de l'interface. `done` : la tâche vient de finir, on contrôle.
+    fn read_changes(&mut self, record: &Record, done: bool, cx: &mut Context<Self>) {
         let Some(store) = self.store.clone() else {
             return;
         };
@@ -327,7 +408,15 @@ impl Atelier {
             let read = read.await;
             this.update(cx, |this, cx| {
                 if let Some(Ok(changes)) = read {
-                    this.changes.insert(id, changes);
+                    let empty = changes.is_empty();
+                    this.changes.insert(id.clone(), changes);
+                    if done && !empty {
+                        this.control(&id, cx);
+                    } else if done {
+                        cx.emit(AtelierEvent::Notice(
+                            "Atelier : tâche finie, rien à relire".into(),
+                        ));
+                    }
                     cx.notify();
                 }
             })
@@ -339,7 +428,7 @@ impl Atelier {
     /// Des changements viennent d'être repris ou refusés.
     pub fn recount(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(record) = self.records.iter().find(|r| r.id == id).cloned() {
-            self.read_changes(&record, cx);
+            self.read_changes(&record, false, cx);
         }
     }
 
@@ -349,7 +438,12 @@ impl Atelier {
             return;
         };
         match record.workcopy(store) {
-            Some(copy) => cx.emit(AtelierEvent::Review(id.to_owned(), copy, record.title())),
+            Some(copy) => cx.emit(AtelierEvent::Review(
+                id.to_owned(),
+                copy,
+                record.title(),
+                record.checks.clone(),
+            )),
             None => {
                 self.error = Some("La copie de cette tâche n'existe plus".into());
                 cx.notify();
@@ -382,6 +476,7 @@ impl Atelier {
             return cx.notify();
         }
         self.confirming = None;
+        self.controls.remove(id);
         if let (Some(store), Some(ix)) = (&self.store, self.records.iter().position(|r| r.id == id))
         {
             match self.records[ix].remove(store) {
@@ -403,6 +498,7 @@ impl Atelier {
             .is_some_and(|r| !r.asked.is_empty());
         let changes = self.changes.get(&record.id).map_or(0, Vec::len);
         let text = match &record.state {
+            _ if self.controls.contains_key(&record.id) => "Contrôles en cours".to_owned(),
             State::Running if asked => "Attend votre accord".to_owned(),
             State::Running => format!(
                 "En cours, {}",
@@ -613,6 +709,225 @@ impl Atelier {
         )
     }
 
+    /// Une ligne de contrôle : un signe, ce qui est contrôlé, et le résultat.
+    fn check_line(good: Option<bool>, what: &str, result: String, cx: &App) -> Div {
+        let (glyph, color) = match good {
+            Some(true) => ("check", cx.theme().success),
+            Some(false) => ("circle-alert", cx.theme().warning),
+            None => ("minus", cx.theme().muted_foreground),
+        };
+        h_flex()
+            .gap_2()
+            .items_start()
+            .text_sm()
+            .child(icon(glyph).small().mt(px(2.)).text_color(color))
+            .child(div().flex_shrink_0().w(px(110.)).child(what.to_owned()))
+            .child(div().min_w_0().flex_1().child(result))
+    }
+
+    fn render_run(&self, id: &str, ix: usize, run: &Run, cx: &mut Context<Self>) -> Div {
+        let time = duration(run.seconds);
+        let (good, result) = match &run.outcome {
+            Outcome::Passed => (Some(true), format!("{} : réussis en {time}", run.command)),
+            Outcome::Failed(Some(code)) => (
+                Some(false),
+                format!("{} : échec, code {code}, en {time}", run.command),
+            ),
+            Outcome::Failed(None) => (Some(false), format!("{} : interrompue", run.command)),
+            Outcome::Missing(program) => (
+                Some(false),
+                format!("{} : {program} n'est pas installé", run.command),
+            ),
+            Outcome::TimedOut => (
+                Some(false),
+                format!("{} : coupée après {time}", run.command),
+            ),
+            Outcome::Stopped => (None, format!("{} : arrêtée", run.command)),
+            Outcome::Blocked(why) => (Some(false), format!("{} : {why}", run.command)),
+        };
+        let key = (id.to_owned(), ix);
+        let open = self.unfolded.as_ref() == Some(&key);
+        v_flex()
+            .gap_1()
+            .child(
+                Self::check_line(good, "Tests", result, cx).when(!run.output.is_empty(), |d| {
+                    d.child(
+                        Button::new(("atelier-output", ix))
+                            .label(if open {
+                                "Masquer la sortie"
+                            } else {
+                                "Voir la sortie"
+                            })
+                            .xsmall()
+                            .ghost()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.unfolded = (!open).then(|| key.clone());
+                                cx.notify();
+                            })),
+                    )
+                }),
+            )
+            .when(open, |d| {
+                d.child(
+                    v_flex()
+                        .id(("atelier-log", ix))
+                        .max_h(px(260.))
+                        .overflow_y_scroll()
+                        .p_2()
+                        .rounded(px(7.))
+                        .bg(cx.theme().muted.opacity(0.4))
+                        .font_family(MONO)
+                        .text_xs()
+                        .children(run.output.iter().map(|line| {
+                            div().child(if line.is_empty() { " " } else { line }.to_owned())
+                        })),
+                )
+            })
+    }
+
+    fn render_added(added: &Added, cx: &App) -> Div {
+        let version = match &added.before {
+            Some(before) => format!("{before} → {}", added.version),
+            None => added.version.clone(),
+        };
+        let origin = match (&added.before, added.direct) {
+            (None, true) => "nouvelle",
+            (None, false) => "tirée par une autre",
+            _ => "version changée",
+        };
+        v_flex()
+            .pl(px(24.))
+            .text_sm()
+            .child(h_flex().gap_2().child(added.name.clone()).child(Self::note(
+                format!("{version}, {}, {origin}", added.ecosystem),
+                cx,
+            )))
+            .children(
+                (added.flaws.iter())
+                    .map(|flaw| div().text_color(cx.theme().danger).child(flaw.clone())),
+            )
+    }
+
+    /// Les contrôles : en cours, ou ce qu'ils ont trouvé.
+    fn render_checks(&self, record: &Record, cx: &mut Context<Self>) -> Option<Div> {
+        /// Au-delà, on compte sans énumérer.
+        const SHOWN: usize = 12;
+        let id = record.id.clone();
+        if let Some(checking) = self.controls.get(&id) {
+            return Some(
+                h_flex()
+                    .gap_3()
+                    .child(Self::note(format!("En cours : {}", checking.step), cx))
+                    .child(
+                        Button::new("atelier-stop-checks")
+                            .label("Arrêter les contrôles")
+                            .xsmall()
+                            .outline()
+                            .disabled(checking.stop.is_none())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(checking) = this.controls.get_mut(&id) {
+                                    checking.stop = None;
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+        let again = |label: &'static str, cx: &mut Context<Self>| {
+            Button::new("atelier-check")
+                .label(label)
+                .xsmall()
+                .ghost()
+                .on_click(cx.listener(move |this, _, _, cx| this.control(&id, cx)))
+        };
+        let Some(checks) = &record.checks else {
+            return Some(h_flex().child(again("Lancer l'audit et les tests", cx)));
+        };
+        let more = |count: usize| {
+            (count > SHOWN)
+                .then(|| Self::note(format!("et {} de plus", count - SHOWN), cx).pl(px(24.)))
+        };
+        let (alerts, added) = (&checks.alerts, &checks.added);
+        let (more_alerts, more_added) = (more(alerts.len()), more(added.len()));
+        let flawed = added.iter().filter(|d| !d.flaws.is_empty()).count();
+        let audit = Self::check_line(
+            checks.error.is_none().then_some(alerts.is_empty()),
+            "Audit",
+            match (&checks.error, alerts.len()) {
+                (Some(error), 0) => format!("Incomplet : {error}"),
+                (Some(error), n) => {
+                    format!(
+                        "{}. Incomplet : {error}",
+                        many(n, "nouvelle alerte", "nouvelles alertes")
+                    )
+                }
+                (None, 0) => "Rien de nouveau".to_owned(),
+                (None, n) => many(n, "nouvelle alerte", "nouvelles alertes"),
+            },
+            cx,
+        );
+        let packages = Self::check_line(
+            Some(flawed == 0),
+            "Dépendances",
+            match (added.len(), flawed) {
+                (0, _) => "Aucune ajoutée".to_owned(),
+                (n, 0) => many(n, "ajoutée ou changée", "ajoutées ou changées"),
+                (n, f) => format!(
+                    "{}, dont {} avec des failles connues",
+                    many(n, "ajoutée ou changée", "ajoutées ou changées"),
+                    f
+                ),
+            },
+            cx,
+        );
+        let tests = checks.runs.is_empty().then(|| {
+            Self::check_line(
+                None,
+                "Tests",
+                "Aucun trouvé à la racine du projet".into(),
+                cx,
+            )
+        });
+        let runs: Vec<Div> = (checks.runs.iter().enumerate())
+            .map(|(ix, run)| self.render_run(&record.id, ix, run, cx))
+            .collect();
+        let found = alerts.iter().take(SHOWN).map(|alert| {
+            let place = match alert.line {
+                0 => alert.path.clone(),
+                line => format!("{}:{line}", alert.path),
+            };
+            v_flex()
+                .pl(px(24.))
+                .text_sm()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_start()
+                        .child(
+                            div()
+                                .text_color(cx.theme().warning)
+                                .child(alert.severity.clone()),
+                        )
+                        .child(div().min_w_0().child(alert.title.clone()))
+                        .child(Self::note(place, cx)),
+                )
+                .child(Self::note(alert.advice.clone(), cx).text_xs())
+        });
+        Some(
+            v_flex()
+                .gap_1p5()
+                .children(tests)
+                .children(runs)
+                .child(audit)
+                .children(found)
+                .children(more_alerts)
+                .child(packages)
+                .children(added.iter().take(SHOWN).map(|d| Self::render_added(d, cx)))
+                .children(more_added)
+                .child(h_flex().child(again("Relancer les contrôles", cx))),
+        )
+    }
+
     fn render_task(&self, record: &Record, cx: &mut Context<Self>) -> Div {
         let id = record.id.clone();
         let running = record.state == State::Running;
@@ -633,7 +948,7 @@ impl Atelier {
                             .child(record.prompt.clone()),
                     )
                     .child(Self::note(
-                        if running || record.seconds == 0 {
+                        if running || record.seconds == 0 || self.controls.contains_key(&id) {
                             status
                         } else {
                             format!("{status}, en {}", duration(record.seconds))
@@ -730,6 +1045,8 @@ impl Atelier {
                                     .label("Relire")
                                     .small()
                                     .primary()
+                                    // Les tests remettent la copie en ordre à la fin : pas en même temps.
+                                    .disabled(self.controls.contains_key(&id))
                                     .on_click(
                                         cx.listener(move |this, _, _, cx| this.review(&review, cx)),
                                     ),
@@ -758,6 +1075,9 @@ impl Atelier {
                             )
                     }))
             });
+        let checks = (!running && self.changes.get(&id).is_some_and(|c| !c.is_empty()))
+            .then(|| self.render_checks(record, cx))
+            .flatten();
         let journal = record.journal.iter().map(|line| match line {
             Line::Said(text) => div().text_sm().child(text.trim().to_owned()),
             Line::Asked(title, allowed) => h_flex()
@@ -781,6 +1101,7 @@ impl Atelier {
             .child(head)
             .children(request)
             .children(failure)
+            .children(checks)
             .children(changes)
             .child(v_flex().gap_2().children(journal))
     }
@@ -838,7 +1159,10 @@ impl Render for Atelier {
 #[cfg(test)]
 mod tests {
     // Pas de `super::*` : il ramènerait la macro `test` de GPUI, que `#[test]` appellerait en boucle.
-    use super::{Agent, Atelier, Line, Request, Running, Signal, State, duration, outils, taches};
+    use super::{
+        Agent, Atelier, Checking, Checks, Line, Request, Running, Signal, State, duration, outils,
+        taches,
+    };
     use gpui_kit::TestAppContext;
 
     fn project() -> tempfile::TempDir {
@@ -919,6 +1243,38 @@ mod tests {
             // Le troisième, laissé sans réponse, est lâché : l'atelier le prend pour un refus.
             assert!(answers[2].try_recv().is_err() && !this.waiting());
             assert_eq!(this.records[0].state, State::Stopped);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn checks_are_kept_with_their_task(cx: &mut TestAppContext) {
+        let dir = project();
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(Atelier::new);
+        let store = dir.path().join("taches");
+        view.update(cx, |this, cx| {
+            this.set_project(dir.path().to_owned());
+            this.store = Some(store.clone());
+            let mut record = taches::Record::new(dir.path(), "Corrige");
+            record.state = State::Review;
+            let id = record.id.clone();
+            this.records.push(record);
+            this.controls.insert(
+                id.clone(),
+                Checking {
+                    step: "Audit".into(),
+                    stop: None,
+                    _reading: gpui_kit::Task::ready(()),
+                },
+            );
+            assert_eq!(this.status(&this.records[0]).0, "Contrôles en cours");
+            let checks = Checks {
+                error: Some("hors ligne".into()),
+                ..Checks::default()
+            };
+            this.controlled(&id, checks.clone(), cx);
+            assert!(this.controls.is_empty());
+            assert_eq!(taches::list(&store, dir.path())[0].checks, Some(checks));
         });
     }
 
