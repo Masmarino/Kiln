@@ -9,6 +9,7 @@ license.workspace = true
 sysinfo = "0.40.5"
 similar = "3.3"
 alacritty_terminal = "0.26.0"
+agent-client-protocol = { version = "5.9", features = ["process"] }
 futures = "0.3"
 ignore = "0.4"
 libc = "0.2"

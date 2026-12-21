@@ -1,0 +1,68 @@
+//! Essai de l'atelier (étape 1) : confie une tâche à un agent ACP dans une copie du projet, et montre ce qu'il a changé.
+//!
+//! `kiln-atelier <projet> <copie> <accord: oui|non|edits> <arrêt en s, 0 : jamais> <tâche> -- <programme> [arguments]`
+
+use std::{io::Write as _, path::PathBuf, time::Duration};
+
+use rsdev_core::atelier::{Agent, Event, Workcopy, run};
+
+fn main() {
+    if let Err(error) = start() {
+        eprintln!("Échec : {error}");
+        std::process::exit(1);
+    }
+}
+
+fn start() -> Result<(), String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let cut = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    let ([root, target, consent, stop, task], [_, program, rest @ ..]) = args.split_at(cut) else {
+        return Err("usage : kiln-atelier <projet> <copie> <oui|non|edits> <arrêt> <tâche> -- <programme> …".into());
+    };
+    let consent = consent.clone();
+    let stop: u64 = stop.parse().map_err(|_| "arrêt : un nombre de secondes")?;
+    let copy = Workcopy::create(&PathBuf::from(root), &PathBuf::from(target))?;
+    println!("Copie : {}", copy.dir.display());
+    let agent = Agent {
+        program: program.into(),
+        args: rest.to_vec(),
+        ..Agent::default()
+    };
+    let begun = std::time::Instant::now();
+    let end = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?
+        .block_on(run(
+            agent,
+            &copy,
+            task,
+            move |request| match consent.as_str() {
+                "oui" => true,
+                "edits" => request.kind == "edit",
+                _ => false,
+            },
+            |event| match event {
+                Event::Text(text) => {
+                    print!("{text}");
+                    std::io::stdout().flush().ok();
+                }
+                Event::Tool { title, status } => println!("\n[outil] {status} {title}"),
+                Event::Asked { request, allowed } => println!(
+                    "\n[accord] {} ({}) : {}",
+                    request.title,
+                    request.kind,
+                    if allowed { "oui" } else { "non" }
+                ),
+            },
+            async move {
+                match stop {
+                    0 => std::future::pending().await,
+                    s => tokio::time::sleep(Duration::from_secs(s)).await,
+                }
+            },
+        ))?;
+    println!("\nFin : {end:?} en {:.1} s", begun.elapsed().as_secs_f32());
+    println!("--- changements\n{}", copy.diff()?);
+    Ok(())
+}
