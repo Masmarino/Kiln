@@ -32,7 +32,7 @@ oracle = "0.6.3"
 toml = "1.2"
 sha2 = "0.10"
 ring = "0.17"
-base64 = "0.22"
+base64 = "0.23"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 jsonschema = { version = "0.66.1", default-features = false }
 serde_yaml_ng = "0.10.0"
