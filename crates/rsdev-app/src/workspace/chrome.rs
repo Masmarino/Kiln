@@ -220,6 +220,7 @@ pub(super) fn commands() -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
         entry("Conteneurs Docker", "", ShowDocker),
         entry("Pull requests et issues GitHub", "", ShowGithub),
         entry("Pods Kubernetes", "", ShowKube),
+        entry("Atelier : confier une tâche à un agent…", "", ShowAtelier),
         entry(
             "Git : annoter le fichier (blame, teinte d'ancienneté)",
             "",
@@ -367,6 +368,7 @@ impl Workspace {
 
     pub(super) fn toggle_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         self.commit = None;
+        self.review = None;
         self.panel = (self.panel != Some(panel)).then_some(panel);
         if self.panel == Some(Panel::Services) {
             self.services.update(cx, |services, cx| services.open(cx));
@@ -507,6 +509,7 @@ impl Workspace {
             .extend(self.state.tools_offered.iter().cloned());
         state.no_update_check = self.state.no_update_check;
         state.trusted_projects = self.state.trusted_projects.clone();
+        state.atelier_projects = self.state.atelier_projects.clone();
         state.assistant = self.state.assistant.clone();
         if let Some(root) = &self.root {
             state.sessions.insert(

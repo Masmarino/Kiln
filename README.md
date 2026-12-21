@@ -6,6 +6,9 @@ Rust, TypeScript et JavaScript (Angular, React, Vue, Svelte, NestJS), Java, Kotl
 débogueur, bases de données, services, Docker, Kubernetes, GitHub et audit de sécurité dans la même fenêtre. Léger : environ
 100 Mo seul, et des limites de mémoire et de processeur réglables pour chaque serveur de langage.
 
+**L'atelier** confie une tâche à Claude Code dans une copie du projet, enfermée ; vous relisez ses changements bloc par bloc,
+et seul ce que vous reprenez arrive dans votre code. Sur macOS et Linux, pas encore sous Windows.
+
 | Système | État |
 | --- | --- |
 | macOS | utilisé au quotidien |

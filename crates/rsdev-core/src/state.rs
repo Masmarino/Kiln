@@ -94,6 +94,8 @@ pub struct State {
     pub security_marks: bool,
     /// Les projets approuvés : seuls ceux-là peuvent lancer leurs outils (voir [`crate::trust`]).
     pub trusted_projects: Vec<crate::trust::Trusted>,
+    /// Les projets dont l'atelier peut envoyer du code au fournisseur de l'agent.
+    pub atelier_projects: Vec<PathBuf>,
     /// Les outils que la fenêtre d'installation a déjà proposés : elle ne revient d'elle-même que pour un nouveau.
     pub tools_offered: std::collections::BTreeSet<String>,
     /// Ne pas chercher de mise à jour au démarrage.
@@ -138,6 +140,7 @@ impl Default for State {
             security_scan_on_open: true,
             security_marks: true,
             trusted_projects: Vec::new(),
+            atelier_projects: Vec::new(),
             tools_offered: Default::default(),
             no_update_check: false,
             assistant: AssistantSettings::default(),

@@ -35,6 +35,7 @@ use rsdev_core::{
 use serde_json::json;
 
 use crate::{
+    atelier_view::{Atelier, AtelierEvent},
     commit::{CommitEvent, CommitView},
     docker_view::{Docker, DockerEvent},
     frame,
@@ -45,6 +46,7 @@ use crate::{
     quality_view::{Quality, QualityEvent},
     replace_view::{Replace, ReplaceEvent},
     repositories_view::{Repositories, RepositoriesEvent},
+    review_view::{ReviewEvent, ReviewView},
     runner::{Runner, RunnerEvent},
     security_view::{Security, SecurityCommand, SecurityEvent},
     services_model::ServicesEvent,
@@ -233,6 +235,7 @@ actions!(
         ShowDocker,
         ShowGithub,
         ShowKube,
+        ShowAtelier,
         SshTerminal,
         SshOpenFolder,
         RemoteTerminal,
@@ -471,6 +474,7 @@ fn menus() -> Vec<Menu> {
             a("Conteneurs Docker", ShowDocker),
             a("Pull requests et issues GitHub", ShowGithub),
             a("Pods Kubernetes", ShowKube),
+            a("Atelier : confier une tâche à un agent…", ShowAtelier),
             a("Bases de données…", ShowPostgres),
             a("Sécurité", ToggleSecurity),
             a("Qualité", ToggleQuality),
@@ -703,6 +707,7 @@ enum Panel {
     Docker,
     Github,
     Kube,
+    Atelier,
     Repositories,
     Replace,
     Services,
@@ -800,6 +805,7 @@ pub struct Workspace {
     selections: structure::Selections,
     commit: Option<(Entity<CommitView>, Subscription)>,
     conflicts: Option<(Entity<crate::conflicts::ConflictView>, Subscription)>,
+    review: Option<(Entity<crate::review_view::ReviewView>, Subscription)>,
     /// Fusion, rebase… ouverts et à terminer.
     operation: Option<rsdev_core::merge::Operation>,
     /// La branche visée par la fusion ou le rebase en préparation.
@@ -838,6 +844,7 @@ pub struct Workspace {
     docker: Entity<Docker>,
     github: Entity<Github>,
     kube: Entity<Kube>,
+    atelier: Entity<Atelier>,
     /// La dernière couverture mesurée : fichier → lignes exécutées.
     coverage: rsdev_core::coverage::Coverage,
     coverage_running: bool,
@@ -871,6 +878,7 @@ impl Workspace {
         let docker = cx.new(|_| Docker::default());
         let github = cx.new(|cx| Github::new(window, cx));
         let kube = cx.new(|cx| Kube::new(window, cx));
+        let atelier = cx.new(|cx| Atelier::new(window, cx));
         let services = cx.new(|cx| Services::new(window, cx));
         let watch = cx.new(|cx| InputState::new(window, cx).placeholder("Suivre une expression…"));
         let settings_search =
@@ -892,6 +900,9 @@ impl Workspace {
             }),
             cx.subscribe_in(&kube, window, |this, _, event, _, cx| match event {
                 KubeEvent::Logs(task) => this.launch_task(task.clone(), cx),
+            }),
+            cx.subscribe_in(&atelier, window, |this, _, event, window, cx| {
+                this.on_atelier(event, window, cx)
             }),
             cx.subscribe_in(&github, window, |this, _, event, window, cx| match event {
                 GithubEvent::Changed(message) => this.after_git(Ok(message.clone()), window, cx),
@@ -1031,6 +1042,7 @@ impl Workspace {
             selections: Default::default(),
             commit: None,
             conflicts: None,
+            review: None,
             operation: None,
             merge_target: None,
             palette: None,
@@ -1057,6 +1069,7 @@ impl Workspace {
             docker,
             github,
             kube,
+            atelier,
             coverage: BTreeMap::new(),
             coverage_running: false,
             services,
@@ -1093,6 +1106,7 @@ impl Workspace {
         self.split = None;
         self.history = Default::default();
         self.commit = None;
+        self.review = None;
         self.active = 0;
         self.status = root.display().to_string().into();
         self.git = Rc::default();
@@ -1140,6 +1154,10 @@ impl Workspace {
         });
         self.replace
             .update(cx, |view, _| view.set_project(root.clone()));
+        self.atelier.update(cx, |atelier, _| {
+            atelier.set_project(root.clone());
+            atelier.set_trusted(trusted);
+        });
         self.root = Some(root);
         self.load_plugins();
         cx.emit(WorkspaceEvent::Renamed);
@@ -1214,6 +1232,7 @@ impl Workspace {
                     this.focus_editor(window, cx);
                 }
             });
+        self.review = None;
         self.commit = Some((view, subscription));
         cx.notify();
     }
@@ -1344,6 +1363,7 @@ impl Workspace {
 
     pub(crate) fn open_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.commit = None;
+        self.review = None;
         self.pending = None;
         if self.open_viewer(&path, window, cx) {
             return;
@@ -1931,6 +1951,7 @@ impl Workspace {
             .on_action(cx.listener(|this, _: &ShowDocker, _, cx| this.show_docker(cx)))
             .on_action(cx.listener(|this, _: &ShowGithub, _, cx| this.show_github(cx)))
             .on_action(cx.listener(|this, _: &ShowKube, _, cx| this.show_kube(cx)))
+            .on_action(cx.listener(|this, _: &ShowAtelier, _, cx| this.show_atelier(cx)))
             .on_action(
                 cx.listener(|this, _: &SshTerminal, window, cx| this.ssh_terminal(window, cx)),
             )

@@ -1,6 +1,7 @@
 // Sous Windows, une application fenêtrée : pas de console derrière Kiln.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod appearance;
+mod atelier_view;
 mod commit;
 mod conflicts;
 mod database_view;
@@ -17,6 +18,7 @@ mod palette;
 mod quality_view;
 mod replace_view;
 mod repositories_view;
+mod review_view;
 mod runner;
 mod security_view;
 mod services_model;

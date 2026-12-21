@@ -295,6 +295,42 @@ marchent. Une barre nomme ce qui n'a pas été lancé, avec « Faire confiance �
 - Si la configuration **locale** du dépôt désigne des programmes (`core.fsmonitor`, `core.hooksPath`, filtres, pilotes de
   comparaison, des crochets dans `.git/hooks`…), Git aussi attend l'accord.
 
+### Atelier
+
+Confier une tâche à un agent, et continuer à coder. Il travaille dans une copie du projet, sur l'état du moment (travail non
+validé compris, fichiers ignorés par Git exclus) ; vos fichiers ne changent pas. L'enclume de la bande de gauche ouvre le
+panneau.
+
+- **Agent** : Claude Code 2.1.327 ou plus, piloté par ACP. Kiln dit ce qui manque et installe l'adaptateur (80 Mo, npm). Il
+  faut un jeton à lui (`claude setup-token`), rangé à côté de l'état de Kiln, lisible par vous seul.
+- **Accords** : il demande avant de lancer une commande ou de modifier un fichier ; la réponse ne vaut qu'une fois. Lire dans
+  la copie ne demande rien. Une pastille sur l'enclume signale une demande en attente.
+- **Enclos** : lui et ses commandes n'écrivent que dans la copie et deux dossiers à eux, et ne voient ni votre dossier
+  personnel, ni le trousseau, ni Docker, ni les variables secrètes. `sandbox-exec` sur Mac, `bubblewrap` sous Linux (à
+  installer) ; sans lui, l'atelier refuse de démarrer. **Pas encore sous Windows.**
+- **Ce qui reste ouvert** : le réseau. L'agent joint Internet et les serveurs de votre poste, dont une base sur `localhost`.
+- Le projet doit être approuvé, et l'envoi de son code à Anthropic accepté, une fois par projet.
+- Fermer Kiln, ou changer de projet, arrête les tâches en cours. On les retrouve, arrêtées, au lancement suivant.
+- **Contrôles** : une tâche finie est contrôlée avant d'être relue, et on peut les arrêter ou les relancer.
+  - *Audit* : les constats de l'audit de sécurité absents au départ, et eux seuls.
+  - *Dépendances* : celles qui sont nouvelles ou changent de version, avec leurs failles connues. Leurs noms et versions sont
+    envoyés à OSV.dev ; rien n'est envoyé s'il n'y en a pas.
+  - *Tests* : `cargo test`, le script `test` de `package.json` (sinon `node --test`), `go test`, Maven, Gradle et pytest, à la
+    racine du projet seulement. Ils tournent dans l'enclos, sans le jeton de l'agent, 20 minutes au plus. Les paquets npm
+    manquants y sont installés d'après le verrou, sans leurs scripts. Ce que les tests écrivent est effacé.
+  - Kiln ne sait pas si un test échouait déjà avant la tâche.
+- **Relire** : les fichiers changés, bloc par bloc. *Reprendre* écrit dans le projet, sans commit ni index ; *Refuser* retire
+  le changement de la copie. Un seul bloc, un fichier ou tout ; « Annuler le dernier geste » revient en arrière tant que la
+  relecture est ouverte et que les fichiers n'ont pas changé depuis. Les versions passent aussi dans l'historique local.
+- **Renvoyer à l'agent** : *Commenter* un bloc, puis *Renvoyer à l'agent*, qui reprend dans la même copie en se souvenant de
+  son travail. On peut aussi lui demander une suite depuis la tâche, ou *Faire corriger* un test qui échoue. Une remarque pas
+  encore envoyée est gardée avec la tâche. Une tâche arrêtée, ou coupée par la fermeture de Kiln, se relance de même.
+  L'agent ne voit pas ce que vous avez changé dans le projet depuis le départ.
+- **Si vous avez continué à coder** : vos changements et ceux de l'agent sont fusionnés. Aux mêmes lignes, rien n'est écrit ;
+  Kiln peut, sur demande, écrire les deux versions avec des marques de conflit, à trancher dans l'éditeur.
+- Les liens symboliques et les sous-modules ne se reprennent pas, ni rien qui sortirait du projet. Un fichier devenu
+  exécutable est signalé. Ce que Git ignore dans la copie n'est pas montré, donc pas repris.
+
 ### Git, bases de données, requêtes HTTP et autres outils
 
 - Journal Git : graphe de toutes les branches (largeur fixe : les textes restent alignés), glisser-déposer d'une branche sur
@@ -834,6 +870,8 @@ les paquets Linux (`scripts/build-linux.sh`) et ceux de Windows (`target/windows
 - [ ] Installer depuis l'image sur un Mac vierge : outils d'Apple, Homebrew, rustup, Node et JDK n'ont jamais été
       installés par l'assistant (ils étaient déjà là), l'Instant Client d'Oracle jamais téléchargé.
 - [ ] Vérifier la mise à jour de bout en bout : installer la 0.1.2 puis passer à la 0.1.3 depuis l'application.
+- [ ] Essayer l'atelier sous Linux avec le vrai Claude Code, sur une vraie machine (essayé avec un faux agent, en conteneur).
+- [ ] Un enclos pour l'atelier sous Windows, où il refuse de démarrer.
 
 ### Windows et Linux
 

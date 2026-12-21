@@ -1,6 +1,7 @@
 //! Cœur de Kiln : fichiers, documents, recherche, tâches et serveurs de langage, sans interface.
 
 pub mod assistant;
+pub mod atelier;
 pub mod changes;
 pub mod compose;
 pub mod coverage;

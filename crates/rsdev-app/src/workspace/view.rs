@@ -398,6 +398,21 @@ impl Workspace {
                         )
                         .on_click(toggle(Panel::Services, cx)),
                     )
+                    .child(
+                        button("stripe-atelier", "anvil", "Atelier", Panel::Atelier, cx)
+                            .when(self.atelier.read(cx).waiting(), |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .top(px(4.))
+                                        .right(px(9.))
+                                        .size(px(7.))
+                                        .rounded_full()
+                                        .bg(cx.theme().warning),
+                                )
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.show_atelier(cx))),
+                    )
                     .child(rule(cx))
                     .child(
                         button(
@@ -502,6 +517,7 @@ impl Workspace {
             "Docker" => "container",
             "GitHub" => "git-pull-request",
             "Kubernetes" => "ship-wheel",
+            "Atelier" => "anvil",
             "Dépôts" => "git-branch",
             "Services" => "server",
             "Terminal" => "terminal",
@@ -1331,6 +1347,7 @@ impl Render for Workspace {
             Some(Panel::Docker) => Some(("Docker", self.docker.clone().into_any_element())),
             Some(Panel::Github) => Some(("GitHub", self.github.clone().into_any_element())),
             Some(Panel::Kube) => Some(("Kubernetes", self.kube.clone().into_any_element())),
+            Some(Panel::Atelier) => Some(("Atelier", self.atelier.clone().into_any_element())),
             Some(Panel::Repositories) => {
                 Some(("Dépôts", self.repositories.clone().into_any_element()))
             }
@@ -1369,6 +1386,9 @@ impl Render for Workspace {
                 .into_any_element(),
         };
         let main = match (&self.conflicts, &self.commit) {
+            _ if let Some((view, _)) = &self.review => island(cx.theme().background, cx)
+                .child(view.clone())
+                .into_any_element(),
             (Some((view, _)), _) => island(cx.theme().background, cx)
                 .child(view.clone())
                 .into_any_element(),
@@ -1380,6 +1400,7 @@ impl Render for Workspace {
             && self.root.is_some()
             && self.commit.is_none()
             && self.conflicts.is_none()
+            && self.review.is_none()
         {
             let project = island(cx.theme().sidebar, cx).child(self.render_project(cx));
             h_resizable("main")
