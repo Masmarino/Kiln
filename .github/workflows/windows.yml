@@ -54,10 +54,7 @@ jobs:
       - name: Tests
         env:
           KILN_SANS_DEBOGAGE: "1"
-          # Git pour Windows convertit les fins de ligne : les essais comparent des contenus au caractère près.
-          GIT_CONFIG_COUNT: "1"
-          GIT_CONFIG_KEY_0: core.autocrlf
-          GIT_CONFIG_VALUE_0: "false"
+          # Rien sur `core.autocrlf` ici : chaque essai règle son dépôt, et une variable l'emporterait sur lui.
         run: |
           $env:CARGO_TARGET_DIR = "$env:LOCALAPPDATA\kiln-ci-tests"
           cargo test --workspace --locked --no-fail-fast
