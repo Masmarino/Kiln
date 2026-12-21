@@ -8,6 +8,7 @@ impl Workspace {
             return self.report("Ouvrez d'abord un dossier", cx);
         }
         self.commit = None;
+        self.review = None;
         self.palette = None;
         self.panel = Some(Panel::Replace);
         self.replace.update(cx, |view, cx| {

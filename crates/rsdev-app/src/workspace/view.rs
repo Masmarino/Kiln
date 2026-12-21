@@ -1386,6 +1386,9 @@ impl Render for Workspace {
                 .into_any_element(),
         };
         let main = match (&self.conflicts, &self.commit) {
+            _ if let Some((view, _)) = &self.review => island(cx.theme().background, cx)
+                .child(view.clone())
+                .into_any_element(),
             (Some((view, _)), _) => island(cx.theme().background, cx)
                 .child(view.clone())
                 .into_any_element(),
@@ -1397,6 +1400,7 @@ impl Render for Workspace {
             && self.root.is_some()
             && self.commit.is_none()
             && self.conflicts.is_none()
+            && self.review.is_none()
         {
             let project = island(cx.theme().sidebar, cx).child(self.render_project(cx));
             h_resizable("main")

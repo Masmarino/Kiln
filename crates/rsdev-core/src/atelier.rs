@@ -9,6 +9,7 @@
 
 pub mod enclos;
 pub mod outils;
+pub mod relecture;
 pub mod taches;
 
 use std::{
@@ -191,23 +192,70 @@ impl Workcopy {
             fs::create_dir(self.place.join(name)).map_err(|e| e.to_string())?;
         }
         self.track(&["init", "--quiet"])?;
+        let info = self.place.join("suivi.git").join("info");
+        fs::create_dir_all(&info)
+            .and_then(|()| fs::write(info.join("attributes"), relecture::ATTRIBUTES))
+            .map_err(|e| e.to_string())?;
         self.track(&["add", "--all"])?;
         self.track(&[&AUTHOR[..], &FIRST[..]].concat())?;
         Ok(())
     }
 
+    /// Met à jour l'index du suivi. Le panneau et la relecture le lisent en même temps, et Git échoue au lieu d'attendre :
+    /// chacun son tour, jusqu'à ce que la garde rendue soit lâchée.
+    fn stage(&self, args: &[&str]) -> Result<std::sync::MutexGuard<'static, ()>, String> {
+        static TURN: Mutex<()> = Mutex::new(());
+        let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        // Kiln coupé en plein travail laisse ce verrou, qui bloquerait la tâche pour toujours.
+        let lock = self.place.join("suivi.git").join("index.lock");
+        let old = (lock.metadata().and_then(|m| m.modified()).ok())
+            .and_then(|at| at.elapsed().ok())
+            .is_some_and(|age| age > Duration::from_secs(120));
+        if old {
+            fs::remove_file(&lock).ok();
+        }
+        self.track(args)?;
+        Ok(turn)
+    }
+
     /// Git sur les fichiers de la copie, mais avec le dépôt et la configuration de Kiln.
     fn track(&self, args: &[&str]) -> Result<Vec<u8>, String> {
-        let out = crate::platform::command("git")
+        self.track_with(args, None, None)
+    }
+
+    /// Comme [`Self::track`], avec de quoi lire et un autre index.
+    fn track_with(
+        &self,
+        args: &[&str],
+        input: Option<Vec<u8>>,
+        index: Option<&Path>,
+    ) -> Result<Vec<u8>, String> {
+        use std::io::Write as _;
+        let mut command = crate::platform::command("git");
+        if let Some(index) = index {
+            command.env("GIT_INDEX_FILE", index);
+        }
+        let mut child = command
             .arg("--git-dir")
             .arg(self.place.join("suivi.git"))
             .arg("--work-tree")
             .arg(&self.dir)
             .args(args)
             .current_dir(&self.dir)
-            .stdin(Stdio::null())
-            .output()
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .map_err(|e| e.to_string())?;
+        // Sur un autre fil : Git peut répondre avant d'avoir tout lu, et les deux s'attendraient.
+        if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+            std::thread::spawn(move || stdin.write_all(&input).ok());
+        }
+        let out = child.wait_with_output().map_err(|e| e.to_string())?;
         if out.status.success() {
             Ok(out.stdout)
         } else {
@@ -217,14 +265,14 @@ impl Workcopy {
 
     /// Tout ce que l'agent a changé depuis le départ, commits et fichiers nouveaux compris.
     pub fn diff(&self) -> Result<String, String> {
-        self.track(&["add", "--all", "--intent-to-add"])?;
+        let _index = self.stage(&["add", "--all", "--intent-to-add"])?;
         self.track(&["diff", "--no-ext-diff", "--no-textconv", "HEAD"])
             .map(|d| String::from_utf8_lossy(&d).into_owned())
     }
 
     /// Les fichiers changés, avec leurs lignes ajoutées et retirées (aucune pour un fichier binaire).
     pub fn summary(&self) -> Result<Vec<(String, usize, usize)>, String> {
-        self.track(&["add", "--all", "--intent-to-add"])?;
+        let _index = self.stage(&["add", "--all", "--intent-to-add"])?;
         let out = self.track(&["diff", "--numstat", "--no-renames", "-z", "HEAD"])?;
         Ok(String::from_utf8_lossy(&out)
             .split('\0')

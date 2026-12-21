@@ -46,6 +46,7 @@ use crate::{
     quality_view::{Quality, QualityEvent},
     replace_view::{Replace, ReplaceEvent},
     repositories_view::{Repositories, RepositoriesEvent},
+    review_view::{ReviewEvent, ReviewView},
     runner::{Runner, RunnerEvent},
     security_view::{Security, SecurityCommand, SecurityEvent},
     services_model::ServicesEvent,
@@ -804,6 +805,7 @@ pub struct Workspace {
     selections: structure::Selections,
     commit: Option<(Entity<CommitView>, Subscription)>,
     conflicts: Option<(Entity<crate::conflicts::ConflictView>, Subscription)>,
+    review: Option<(Entity<crate::review_view::ReviewView>, Subscription)>,
     /// Fusion, rebase… ouverts et à terminer.
     operation: Option<rsdev_core::merge::Operation>,
     /// La branche visée par la fusion ou le rebase en préparation.
@@ -1040,6 +1042,7 @@ impl Workspace {
             selections: Default::default(),
             commit: None,
             conflicts: None,
+            review: None,
             operation: None,
             merge_target: None,
             palette: None,
@@ -1103,6 +1106,7 @@ impl Workspace {
         self.split = None;
         self.history = Default::default();
         self.commit = None;
+        self.review = None;
         self.active = 0;
         self.status = root.display().to_string().into();
         self.git = Rc::default();
@@ -1228,6 +1232,7 @@ impl Workspace {
                     this.focus_editor(window, cx);
                 }
             });
+        self.review = None;
         self.commit = Some((view, subscription));
         cx.notify();
     }
@@ -1358,6 +1363,7 @@ impl Workspace {
 
     pub(crate) fn open_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.commit = None;
+        self.review = None;
         self.pending = None;
         if self.open_viewer(&path, window, cx) {
             return;

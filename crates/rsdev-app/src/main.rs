@@ -18,6 +18,7 @@ mod palette;
 mod quality_view;
 mod replace_view;
 mod repositories_view;
+mod review_view;
 mod runner;
 mod security_view;
 mod services_model;

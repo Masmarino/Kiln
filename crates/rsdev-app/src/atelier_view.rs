@@ -16,7 +16,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rsdev_core::atelier::{
-    Agent, Request,
+    Agent, Request, Workcopy,
     outils::{self, Missing},
     taches::{self, Line, Record, Signal, State},
 };
@@ -33,6 +33,8 @@ pub enum AtelierEvent {
     Consent,
     /// À dire même si le panneau est fermé.
     Notice(String),
+    /// Relire les changements de cette tâche : son nom, sa copie, son titre.
+    Review(String, Workcopy, String),
 }
 
 /// Une tâche en cours : les accords qu'elle attend, dans l'ordre. La lâcher l'arrête et refuse le reste.
@@ -334,6 +336,27 @@ impl Atelier {
         .detach();
     }
 
+    /// Des changements viennent d'être repris ou refusés.
+    pub fn recount(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(record) = self.records.iter().find(|r| r.id == id).cloned() {
+            self.read_changes(&record, cx);
+        }
+    }
+
+    fn review(&mut self, id: &str, cx: &mut Context<Self>) {
+        let record = self.records.iter().find(|r| r.id == id);
+        let (Some(record), Some(store)) = (record, &self.store) else {
+            return;
+        };
+        match record.workcopy(store) {
+            Some(copy) => cx.emit(AtelierEvent::Review(id.to_owned(), copy, record.title())),
+            None => {
+                self.error = Some("La copie de cette tâche n'existe plus".into());
+                cx.notify();
+            }
+        }
+    }
+
     fn answer(&mut self, id: &str, allowed: bool, cx: &mut Context<Self>) {
         let Some((request, reply)) = self.running.get_mut(id).and_then(|r| r.asked.pop_front())
         else {
@@ -385,7 +408,7 @@ impl Atelier {
                 "En cours, {}",
                 duration(taches::now().saturating_sub(record.started))
             ),
-            State::Review if changes == 0 => "Finie, rien de changé".to_owned(),
+            State::Review if changes == 0 => "Finie, rien à relire".to_owned(),
             State::Review => format!("À relire, {}", many(changes, "fichier", "fichiers")),
             State::Stopped => "Arrêtée".to_owned(),
             State::Failed(_) => "Échouée".to_owned(),
@@ -596,7 +619,7 @@ impl Atelier {
         let asked = self.running.get(&id).and_then(|r| r.asked.front());
         let (status, _) = self.status(record);
         let act = |id: &str| id.to_owned();
-        let (stop, remove) = (act(&id), act(&id));
+        let (stop, remove, review) = (act(&id), act(&id), act(&id));
         let head = h_flex()
             .gap_3()
             .items_start()
@@ -699,7 +722,23 @@ impl Atelier {
             .map(|changes| {
                 v_flex()
                     .gap_1()
-                    .child(Self::note("Ce qui a changé dans la copie", cx))
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .child(
+                                Button::new("atelier-review")
+                                    .label("Relire")
+                                    .small()
+                                    .primary()
+                                    .on_click(
+                                        cx.listener(move |this, _, _, cx| this.review(&review, cx)),
+                                    ),
+                            )
+                            .child(Self::note(
+                                "Dans la copie, pas encore dans votre projet.",
+                                cx,
+                            )),
+                    )
                     .children(changes.iter().map(|(path, added, removed)| {
                         let name = path.rsplit('/').next().unwrap_or(path);
                         h_flex()

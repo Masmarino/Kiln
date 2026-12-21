@@ -37,6 +37,7 @@ impl Workspace {
         };
         if self.save_all(cx) {
             self.commit = None;
+            self.review = None;
             self.panel = Some(Panel::Tests);
             self.tests
                 .update(cx, |tests, cx| tests.run_in(dir, &filter, cx));

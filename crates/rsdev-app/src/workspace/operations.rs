@@ -198,6 +198,7 @@ impl Workspace {
                     }
                 });
             self.commit = None;
+            self.review = None;
             self.conflicts = Some((view, subscription));
             cx.notify();
         }

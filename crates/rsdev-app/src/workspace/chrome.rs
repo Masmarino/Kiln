@@ -368,6 +368,7 @@ impl Workspace {
 
     pub(super) fn toggle_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         self.commit = None;
+        self.review = None;
         self.panel = (self.panel != Some(panel)).then_some(panel);
         if self.panel == Some(Panel::Services) {
             self.services.update(cx, |services, cx| services.open(cx));

@@ -176,6 +176,7 @@ impl Workspace {
             return cx.notify();
         }
         self.commit = None;
+        self.review = None;
         self.panel = Some(Panel::Repositories);
         let roots = self.project_roots();
         self.repositories
@@ -210,6 +211,7 @@ impl Workspace {
             return cx.notify();
         }
         self.commit = None;
+        self.review = None;
         self.panel = Some(Panel::Docker);
         let root = self.root.clone();
         self.docker.update(cx, |view, cx| view.refresh(root, cx));
@@ -222,6 +224,7 @@ impl Workspace {
             return cx.notify();
         }
         self.commit = None;
+        self.review = None;
         self.panel = Some(Panel::Kube);
         self.kube.update(cx, |view, cx| view.refresh(cx));
         cx.notify();
@@ -233,6 +236,7 @@ impl Workspace {
             return cx.notify();
         }
         self.commit = None;
+        self.review = None;
         self.panel = Some(Panel::Atelier);
         // Les réglages ne sont lus qu'après l'ouverture du projet : l'accord se relit ici.
         let consent =
@@ -270,7 +274,65 @@ impl Workspace {
                 }
             }
             AtelierEvent::Notice(message) => self.report(message.clone(), cx),
+            AtelierEvent::Review(id, copy, title) => {
+                self.show_review(id.clone(), copy.clone(), title.clone(), window, cx)
+            }
         }
+    }
+
+    /// Montre les changements d'une tâche, à reprendre ou à refuser.
+    fn show_review(
+        &mut self,
+        id: String,
+        copy: rsdev_core::atelier::Workcopy,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let view = cx.new(|cx| ReviewView::new(root.clone(), copy, title, cx));
+        let subscription = cx.subscribe_in(&view, window, move |this, view, event, window, cx| {
+            match event {
+                ReviewEvent::Take(pick) => {
+                    // La fusion part du disque : le travail en cours doit y être.
+                    if this.save_all(cx) {
+                        view.update(cx, |view, cx| view.take(pick.clone(), cx));
+                    }
+                }
+                ReviewEvent::Written(files) => {
+                    for file in files {
+                        for text in file.texts().into_iter().flatten() {
+                            this.keep_version(&root.join(&file.path), text, cx);
+                        }
+                    }
+                    this.refresh_from_disk(window, cx);
+                }
+                ReviewEvent::Changed => this
+                    .atelier
+                    .update(cx, |atelier, cx| atelier.recount(&id, cx)),
+                ReviewEvent::Open(path) => {
+                    this.open_file(root.join(path), window, cx);
+                    this.report(
+                        "Gardez une version pour chaque conflit, puis enregistrez",
+                        cx,
+                    );
+                }
+                ReviewEvent::Failed(error) => {
+                    let line = error.lines().next().unwrap_or_default();
+                    this.report(format!("Atelier : {line}"), cx);
+                }
+                ReviewEvent::Close => {
+                    this.review = None;
+                    this.focus_editor(window, cx);
+                    cx.notify();
+                }
+            }
+        });
+        self.commit = None;
+        self.review = Some((view, subscription));
+        cx.notify();
     }
 
     pub(super) fn show_github(&mut self, cx: &mut Context<Self>) {
@@ -279,6 +341,7 @@ impl Workspace {
             return cx.notify();
         }
         self.commit = None;
+        self.review = None;
         self.panel = Some(Panel::Github);
         let root = self.root.clone();
         self.github.update(cx, |view, cx| view.refresh(root, cx));

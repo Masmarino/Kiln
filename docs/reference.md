@@ -311,7 +311,13 @@ panneau.
 - **Ce qui reste ouvert** : le réseau. L'agent joint Internet et les serveurs de votre poste, dont une base sur `localhost`.
 - Le projet doit être approuvé, et l'envoi de son code à Anthropic accepté, une fois par projet.
 - Fermer Kiln, ou changer de projet, arrête les tâches en cours. On les retrouve, arrêtées, au lancement suivant.
-- Relire bloc par bloc et reprendre dans le projet : pas encore ; le panneau donne les fichiers changés.
+- **Relire** : les fichiers changés, bloc par bloc. *Reprendre* écrit dans le projet, sans commit ni index ; *Refuser* retire
+  le changement de la copie. Un seul bloc, un fichier ou tout ; « Annuler le dernier geste » revient en arrière tant que la
+  relecture est ouverte et que les fichiers n'ont pas changé depuis. Les versions passent aussi dans l'historique local.
+- **Si vous avez continué à coder** : vos changements et ceux de l'agent sont fusionnés. Aux mêmes lignes, rien n'est écrit ;
+  Kiln peut, sur demande, écrire les deux versions avec des marques de conflit, à trancher dans l'éditeur.
+- Les liens symboliques et les sous-modules ne se reprennent pas, ni rien qui sortirait du projet. Un fichier devenu
+  exécutable est signalé. Ce que Git ignore dans la copie n'est pas montré, donc pas repris.
 
 ### Git, bases de données, requêtes HTTP et autres outils
 
