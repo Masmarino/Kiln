@@ -8,6 +8,8 @@
 //! pas : lancer Git dans la copie obéirait à une configuration qu'il a pu écrire, donc hors de l'enclos.
 
 pub mod enclos;
+pub mod outils;
+pub mod taches;
 
 use std::{
     collections::BTreeMap,
@@ -28,6 +30,7 @@ use agent_client_protocol::{
         SetSessionModeRequest, StopReason, TextContent,
     },
 };
+use futures::future::BoxFuture;
 use serde_json::json;
 
 /// Le programme qui parle ACP, et ce qu'on ajoute à son environnement.
@@ -117,6 +120,16 @@ const FIRST: [&str; 5] = [
 ];
 
 impl Workcopy {
+    /// Une copie déjà faite.
+    pub fn open(place: &Path) -> Option<Self> {
+        let place = place.canonicalize().ok()?;
+        let copy = Self {
+            dir: place.join("copie"),
+            place,
+        };
+        copy.place.join("suivi.git").is_dir().then_some(copy)
+    }
+
     /// Copie le projet `root` dans `place`, qui ne doit pas exister.
     pub fn create(root: &Path, place: &Path) -> Result<Self, String> {
         if place.symlink_metadata().is_ok() {
@@ -209,6 +222,21 @@ impl Workcopy {
             .map(|d| String::from_utf8_lossy(&d).into_owned())
     }
 
+    /// Les fichiers changés, avec leurs lignes ajoutées et retirées (aucune pour un fichier binaire).
+    pub fn summary(&self) -> Result<Vec<(String, usize, usize)>, String> {
+        self.track(&["add", "--all", "--intent-to-add"])?;
+        let out = self.track(&["diff", "--numstat", "--no-renames", "-z", "HEAD"])?;
+        Ok(String::from_utf8_lossy(&out)
+            .split('\0')
+            .filter_map(|line| {
+                let mut parts = line.splitn(3, '\t');
+                let mut count = || parts.next().map(|n| n.parse().unwrap_or(0));
+                let (added, removed) = (count()?, count()?);
+                Some((parts.next()?.to_owned(), added, removed))
+            })
+            .collect())
+    }
+
     /// Ce que l'agent peut toucher. `read` : ce qu'il peut lire en plus, dont son propre programme.
     pub fn enclosure(&self, read: Vec<PathBuf>) -> enclos::Enclosure {
         enclos::Enclosure {
@@ -254,7 +282,7 @@ pub async fn run(
     agent: Agent,
     copy: &Workcopy,
     task: &str,
-    decide: impl Fn(&Request) -> bool + Send + Sync + 'static,
+    decide: impl Fn(Request) -> BoxFuture<'static, bool> + Send + Sync + 'static,
     tell: impl Fn(Event) + Send + Sync + Clone + 'static,
     stop: impl Future<Output = ()> + Send,
 ) -> Result<End, String> {
@@ -298,15 +326,19 @@ pub async fn run(
             agent_client_protocol::on_receive_notification!(),
         )
         .on_receive_request(
-            async move |asked: RequestPermissionRequest, responder, _| {
+            async move |asked: RequestPermissionRequest, responder, agent| {
                 let fields = &asked.tool_call.fields;
                 let request = Request {
                     title: fields.title.clone().unwrap_or_default(),
                     kind: fields.kind.as_ref().map(label).unwrap_or_default(),
                 };
-                let allowed = decide(&request);
-                tell(Event::Asked { request, allowed });
-                responder.respond(answer(&asked, allowed))
+                let (answered, tell) = (decide(request.clone()), tell.clone());
+                // À part : pendant qu'on attend la réponse, les autres messages passent, dont l'arrêt.
+                agent.spawn(async move {
+                    let allowed = answered.await;
+                    tell(Event::Asked { request, allowed });
+                    responder.respond(answer(&asked, allowed))
+                })
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -431,6 +463,9 @@ mod tests {
         fs::write(copy.dir.join("c.txt"), "c\n").unwrap();
         let diff = copy.diff().unwrap();
         assert!(diff.contains("+UN") && diff.contains("+c"), "{diff}");
+        let files = [("a.txt".to_owned(), 1, 1), ("c.txt".to_owned(), 1, 0)];
+        assert_eq!(copy.summary().unwrap(), files);
+        assert_eq!(Workcopy::open(&copy.place), Some(copy.clone()));
         assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "un\n");
         assert!(git(&copy.dir, &["push", "origin"], None).is_err());
         // Un nom déjà pris n'est jamais écrasé.
@@ -522,7 +557,7 @@ while True:
                 agent,
                 &copy,
                 task,
-                move |request| allow && request.kind == "edit",
+                move |request| Box::pin(std::future::ready(allow && request.kind == "edit")),
                 move |event| seen.lock().unwrap().push(event),
                 async move { tokio::time::sleep(stop).await },
             ))

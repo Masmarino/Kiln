@@ -295,6 +295,24 @@ marchent. Une barre nomme ce qui n'a pas été lancé, avec « Faire confiance �
 - Si la configuration **locale** du dépôt désigne des programmes (`core.fsmonitor`, `core.hooksPath`, filtres, pilotes de
   comparaison, des crochets dans `.git/hooks`…), Git aussi attend l'accord.
 
+### Atelier
+
+Confier une tâche à un agent, et continuer à coder. Il travaille dans une copie du projet, sur l'état du moment (travail non
+validé compris, fichiers ignorés par Git exclus) ; vos fichiers ne changent pas. L'enclume de la bande de gauche ouvre le
+panneau.
+
+- **Agent** : Claude Code 2.1.327 ou plus, piloté par ACP. Kiln dit ce qui manque et installe l'adaptateur (80 Mo, npm). Il
+  faut un jeton à lui (`claude setup-token`), rangé à côté de l'état de Kiln, lisible par vous seul.
+- **Accords** : il demande avant de lancer une commande ou de modifier un fichier ; la réponse ne vaut qu'une fois. Lire dans
+  la copie ne demande rien. Une pastille sur l'enclume signale une demande en attente.
+- **Enclos** : lui et ses commandes n'écrivent que dans la copie et deux dossiers à eux, et ne voient ni votre dossier
+  personnel, ni le trousseau, ni Docker, ni les variables secrètes. `sandbox-exec` sur Mac, `bubblewrap` sous Linux (à
+  installer) ; sans lui, l'atelier refuse de démarrer. **Pas encore sous Windows.**
+- **Ce qui reste ouvert** : le réseau. L'agent joint Internet et les serveurs de votre poste, dont une base sur `localhost`.
+- Le projet doit être approuvé, et l'envoi de son code à Anthropic accepté, une fois par projet.
+- Fermer Kiln, ou changer de projet, arrête les tâches en cours. On les retrouve, arrêtées, au lancement suivant.
+- Relire bloc par bloc et reprendre dans le projet : pas encore ; le panneau donne les fichiers changés.
+
 ### Git, bases de données, requêtes HTTP et autres outils
 
 - Journal Git : graphe de toutes les branches (largeur fixe : les textes restent alignés), glisser-déposer d'une branche sur

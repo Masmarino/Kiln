@@ -46,10 +46,13 @@ fn start() -> Result<(), String> {
             agent,
             &copy,
             task,
-            move |request| match consent.as_str() {
-                "oui" => true,
-                "edits" => request.kind == "edit",
-                _ => false,
+            move |request| {
+                let allowed = match consent.as_str() {
+                    "oui" => true,
+                    "edits" => request.kind == "edit",
+                    _ => false,
+                };
+                Box::pin(std::future::ready(allowed))
             },
             |event| match event {
                 Event::Text(text) => {

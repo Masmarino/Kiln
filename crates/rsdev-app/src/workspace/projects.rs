@@ -227,6 +227,52 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(super) fn show_atelier(&mut self, cx: &mut Context<Self>) {
+        if self.panel == Some(Panel::Atelier) {
+            self.panel = None;
+            return cx.notify();
+        }
+        self.commit = None;
+        self.panel = Some(Panel::Atelier);
+        // Les réglages ne sont lus qu'après l'ouverture du projet : l'accord se relit ici.
+        let consent =
+            (self.root.as_ref()).is_some_and(|root| self.state.atelier_projects.contains(root));
+        self.atelier.update(cx, |view, cx| {
+            view.set_consent(consent);
+            view.open(cx);
+        });
+        cx.notify();
+    }
+
+    pub(super) fn on_atelier(
+        &mut self,
+        event: &AtelierEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            AtelierEvent::Start => {
+                // L'agent part de ce qui est sur le disque : le travail en cours doit y être.
+                if self.save_all(cx) {
+                    self.atelier.update(cx, |view, cx| view.start(window, cx));
+                }
+            }
+            AtelierEvent::Consent => {
+                if let Some(root) = self.root.clone() {
+                    if !self.state.atelier_projects.contains(&root) {
+                        self.state.atelier_projects.push(root);
+                    }
+                    self.persist(cx);
+                    self.atelier.update(cx, |view, cx| {
+                        view.set_consent(true);
+                        cx.notify();
+                    });
+                }
+            }
+            AtelierEvent::Notice(message) => self.report(message.clone(), cx),
+        }
+    }
+
     pub(super) fn show_github(&mut self, cx: &mut Context<Self>) {
         if self.panel == Some(Panel::Github) {
             self.panel = None;

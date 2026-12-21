@@ -745,7 +745,7 @@ impl Palette {
 
 /// L'icône d'une action, d'après le sujet que son nom annonce.
 fn command_glyph(name: &str) -> &'static str {
-    const SUBJECTS: [(&str, &str); 38] = [
+    const SUBJECTS: [(&str, &str); 39] = [
         ("Git", "git-branch"),
         ("Commit", "git-commit-horizontal"),
         ("Branches", "git-branch"),
@@ -755,6 +755,7 @@ fn command_glyph(name: &str) -> &'static str {
         ("Sécurité", "shield-check"),
         ("Qualité", "wand-sparkles"),
         ("Assistant", "sparkles"),
+        ("Atelier", "anvil"),
         ("Greffons", "puzzle"),
         ("Base de données", "database"),
         ("Conteneurs", "container"),

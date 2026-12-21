@@ -58,6 +58,10 @@ impl Workspace {
                 quality.open(cx);
             }
         });
+        self.atelier.update(cx, |atelier, cx| {
+            atelier.set_trusted(trusted);
+            cx.notify();
+        });
         if let Some(root) = self.root.clone() {
             rsdev_core::trust::approve_git(&root, trusted);
             if rsdev_core::trust::git_blocked(&root) {

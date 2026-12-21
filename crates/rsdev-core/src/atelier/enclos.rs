@@ -139,6 +139,18 @@ fn tool_dirs(path: Option<&std::ffi::OsStr>, home: Option<&Path>) -> Vec<PathBuf
     found
 }
 
+/// Vrai si ce système sait enfermer un agent ; sinon, pourquoi.
+pub fn available() -> Result<(), String> {
+    let nowhere = PathBuf::from("/");
+    let empty = Enclosure {
+        copy: nowhere.clone(),
+        home: nowhere.clone(),
+        temp: nowhere,
+        read: Vec::new(),
+    };
+    walls(&empty, &[]).map(|_| ())
+}
+
 /// Le profil de `sandbox-exec` : tout est fermé, puis on ouvre. Les chemins passent en paramètres, jamais dans le texte.
 #[cfg(target_os = "macos")]
 fn profile(readable: usize) -> String {
