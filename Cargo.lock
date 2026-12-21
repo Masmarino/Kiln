@@ -7726,7 +7726,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml_ng",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "similar 3.3.0",
  "sysinfo 0.40.5",
  "tempfile",
