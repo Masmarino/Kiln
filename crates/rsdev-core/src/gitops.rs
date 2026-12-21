@@ -866,6 +866,7 @@ mod tests {
             &["config", "user.name", "essai"],
             &["config", "user.email", "essai@example.invalid"],
             &["config", "commit.gpgsign", "false"],
+            &["config", "core.autocrlf", "false"],
             &["config", "core.hooksPath", "/dev/null"],
         ] {
             run(&root, args).unwrap();
@@ -1160,6 +1161,7 @@ mod tests {
             &["config", "user.name", "essai"],
             &["config", "user.email", "essai@example.invalid"],
             &["config", "commit.gpgsign", "false"],
+            &["config", "core.autocrlf", "false"],
             &["config", "core.hooksPath", "/dev/null"],
         ] {
             git(&work, args);
@@ -1230,6 +1232,7 @@ mod tests {
         git(&["config", "user.name", "t"]);
         git(&["config", "user.email", "t@t.invalid"]);
         git(&["config", "commit.gpgsign", "false"]);
+        git(&["config", "core.autocrlf", "false"]);
         std::fs::write(root.join("a.txt"), "un\n").unwrap();
         std::fs::write(root.join("b.txt"), "b1\n").unwrap();
         git(&["add", "."]);

@@ -141,7 +141,8 @@ impl Workspace {
         match self.tabs[ix].document.save(&saved.text, false) {
             Ok(()) => {
                 self.tabs[ix].modified = false;
-                self.keep_version(&path, &saved.text, cx);
+                let written = self.tabs[ix].document.saved_text().to_owned();
+                self.keep_version(&path, &written, cx);
                 self.sync_changed(&path, &saved.text);
                 self.sync_saved(&path);
                 self.refresh_git(cx);

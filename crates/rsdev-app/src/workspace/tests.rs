@@ -243,6 +243,32 @@ fn a_refactoring_can_create_a_file_and_fill_it(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn enter_keeps_a_crlf_file_in_crlf(cx: &mut TestAppContext) {
+    let (_dir, root) = project();
+    let file = root.join("c.txt");
+    fs::write(&file, "un\r\ndeux\r\n").unwrap();
+    let (workspace, cx) = open(cx, &root);
+    workspace.update_in(cx, |this, window, cx| {
+        this.open_file(file.clone(), window, cx)
+    });
+    cx.run_until_parked();
+    workspace.update_in(cx, |this, window, cx| {
+        let editor = this.active_editor().unwrap();
+        editor.update(cx, |editor, cx| editor.focus(window, cx));
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("end enter");
+    cx.run_until_parked();
+    workspace.update_in(cx, |this, window, cx| {
+        type_text(this, "neuf", window, cx);
+        this.save(&Save, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(fs::read_to_string(&file).unwrap(), "un\r\nneuf\r\ndeux\r\n");
+    workspace.update_in(cx, |this, _, _| assert!(!this.tabs[this.active].modified));
+}
+
+#[gpui_kit::test]
 fn autosave_is_opt_in(cx: &mut TestAppContext) {
     let (_dir, root) = project();
     let (workspace, cx) = open(cx, &root);

@@ -73,8 +73,9 @@ impl Workspace {
             match self.tabs[ix].document.save(&text, false) {
                 Ok(()) => {
                     self.tabs[ix].modified = false;
+                    let written = self.tabs[ix].document.saved_text().to_owned();
                     self.keep_version(&path, &before, cx);
-                    self.keep_version(&path, &text, cx);
+                    self.keep_version(&path, &written, cx);
                     self.sync_saved(&path);
                 }
                 Err(error) => self.report(format!("{} : {error}", path.display()), cx),

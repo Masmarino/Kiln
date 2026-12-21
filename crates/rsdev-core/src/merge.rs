@@ -560,7 +560,7 @@ pub fn assemble_custom(
                 let written = custom.get(index).and_then(Option::as_deref);
                 index += 1;
                 if let Some(text) = written {
-                    out.push_str(text);
+                    out.push_str(&crate::document::keep_endings(&block.raw, text));
                     continue;
                 }
                 match choice {
@@ -644,6 +644,14 @@ mod tests {
     const TEXT: &str = "a\n<<<<<<< HEAD\nnous\n||||||| base\nvieux\n=======\neux\n>>>>>>> autre\nb\n<<<<<<< HEAD\n1\n=======\n2\n>>>>>>> autre\n";
 
     #[test]
+    fn a_block_rewritten_by_hand_keeps_crlf() {
+        let segments = parse(&TEXT.replace('\n', "\r\n"));
+        let custom = [Some("à la main\nsur deux lignes\n".to_owned())];
+        let text = assemble_custom(&segments, &[None, Some(Choice::Ours)], &custom);
+        assert_eq!(text, "a\r\nà la main\r\nsur deux lignes\r\nb\r\n1\r\n");
+    }
+
+    #[test]
     fn one_block_is_resolved_at_a_time() {
         let first = resolve(TEXT, 0, Keep::Both).unwrap();
         assert!(first.starts_with("a\nnous\neux\nb\n<<<<<<<"));
@@ -667,6 +675,7 @@ mod tests {
             &["config", "user.name", "essai"],
             &["config", "user.email", "essai@example.invalid"],
             &["config", "commit.gpgsign", "false"],
+            &["config", "core.autocrlf", "false"],
             &["config", "core.hooksPath", "/dev/null"],
         ] {
             run(root, args).unwrap();
@@ -715,6 +724,7 @@ mod tests {
         git(&["config", "user.name", "t"]);
         git(&["config", "user.email", "t@t"]);
         git(&["config", "commit.gpgsign", "false"]);
+        git(&["config", "core.autocrlf", "false"]);
         write("a", "base\n");
         git(&["add", "a"]);
         git(&["commit", "-qm", "base"]);
@@ -745,6 +755,7 @@ mod flow_tests {
             &["config", "user.name", "t"],
             &["config", "user.email", "t@t.invalid"],
             &["config", "commit.gpgsign", "false"],
+            &["config", "core.autocrlf", "false"],
             &["config", "core.hooksPath", "/dev/null"],
         ] {
             run(&root, args).unwrap();

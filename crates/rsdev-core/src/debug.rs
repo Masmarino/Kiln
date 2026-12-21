@@ -962,13 +962,14 @@ mod tests {
         );
     }
 
-    /// Une attente bornée : un adaptateur muet fait échouer le test au lieu de le bloquer.
+    /// Une attente bornée : un adaptateur muet fait échouer le test au lieu de le bloquer. Large, car Delve compile le
+    /// programme avant de répondre : la première fois, cache de Go vide, cela dépasse 20 s sous Windows.
     async fn async_timeout<T>(future: impl std::future::Future<Output = T>) -> Option<T> {
         use futures::FutureExt as _;
         let timer = futures::future::poll_fn({
             let start = std::time::Instant::now();
             move |cx| {
-                if start.elapsed() > std::time::Duration::from_secs(20) {
+                if start.elapsed() > std::time::Duration::from_secs(120) {
                     std::task::Poll::Ready(())
                 } else {
                     cx.waker().wake_by_ref();

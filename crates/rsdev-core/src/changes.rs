@@ -83,9 +83,16 @@ pub fn revert(old: &str, new: &str, mark: &Mark) -> (Range<usize>, String) {
     if !text.is_empty() && range.start == new.len() && !new.is_empty() && !new.ends_with('\n') {
         text.insert(0, '\n');
     }
+    // `git show` rend le fichier en LF même quand la copie de travail est en CRLF (`core.autocrlf`, courant sous
+    // Windows) : les lignes remises prennent les fins de ligne du texte ouvert.
+    if new.contains("\r\n") {
+        text = text.replace("\r\n", "\n").replace('\n', "\r\n");
+    }
     // Retirer les dernières lignes retire aussi la fin de ligne qui les précède, si le commit n'en avait pas.
     if range.end == new.len() && mark.old_lines.is_empty() && !old.ends_with('\n') {
-        range.start -= usize::from(new[..range.start].ends_with('\n'));
+        let head = &new[..range.start];
+        let head = head.strip_suffix('\n').unwrap_or(head);
+        range.start = head.strip_suffix('\r').unwrap_or(head).len();
     }
     (range, text)
 }
@@ -179,6 +186,24 @@ mod tests {
         assert_eq!(kinds, [(Kind::Modified, 2..3), (Kind::Added, 6..9)]);
         assert_eq!(marks("a\nb\nc\n", "a\nc\n")[0].range, 2..2);
         assert!(marks("a\r\nb\r\n", "a\nb\n").is_empty());
+    }
+
+    #[test]
+    fn a_reverted_block_takes_the_line_endings_of_the_open_text() {
+        // Le commit est en LF, le texte ouvert en CRLF : rien ne doit ressortir mélangé.
+        for (old, new) in [
+            ("a\nb\nc\nd\n", "a\r\nB\r\nc\r\nx\r\ny\r\nd\r\n"),
+            ("a\nb\nc\n", "a\r\nc\r\n"),
+            ("a\nb", "a\r\nb\r\nc"),
+            ("a\nb\nc", "a\r\nb"),
+        ] {
+            let mut text = new.to_owned();
+            for mark in marks(old, new).iter().rev() {
+                let (range, put) = revert(old, &text, mark);
+                text.replace_range(range, &put);
+            }
+            assert_eq!(text, old.replace('\n', "\r\n"), "{new:?}");
+        }
     }
 
     #[test]

@@ -624,7 +624,8 @@ impl Workspace {
                 match this.tabs[ix].document.save(&formatted, false) {
                     Ok(()) => {
                         this.tabs[ix].modified = false;
-                        this.keep_version(&path, &formatted, cx);
+                        let written = this.tabs[ix].document.saved_text().to_owned();
+                        this.keep_version(&path, &written, cx);
                         this.sync_changed(&path, &formatted);
                         this.sync_saved(&path);
                         this.remote_push_saved(&path, cx);

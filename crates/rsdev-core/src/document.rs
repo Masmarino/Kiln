@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::{
     fmt, fs,
     io::{self, Write},
@@ -33,6 +34,19 @@ impl From<io::Error> for Error {
     fn from(e: io::Error) -> Self {
         Self::Io(e)
     }
+}
+
+/// `text` avec les fins de ligne de `like` : quand `like` est entièrement en CRLF, les LF seuls le deviennent aussi.
+///
+/// La saisie insère un LF seul (Entrée, collage) : sans cela, un fichier en CRLF ressortirait mélangé. Un texte de
+/// référence sans ligne ou déjà mélangé ne dit rien, `text` est alors rendu tel quel.
+pub fn keep_endings<'a>(like: &str, text: &'a str) -> Cow<'a, str> {
+    let lines = |t: &str| t.matches('\n').count();
+    let crlf = |t: &str| t.matches("\r\n").count();
+    if crlf(like) == 0 || crlf(like) != lines(like) || crlf(text) == lines(text) {
+        return Cow::Borrowed(text);
+    }
+    Cow::Owned(text.replace("\r\n", "\n").replace('\n', "\r\n"))
 }
 
 /// Un fichier ouvert, avec le texte tel qu'il est sur le disque.
@@ -76,7 +90,7 @@ impl Document {
     }
 
     pub fn is_modified(&self, text: &str) -> bool {
-        text != self.saved
+        keep_endings(&self.saved, text) != self.saved
     }
 
     /// Relit le fichier. Vrai si son contenu a changé depuis la dernière lecture ou écriture.
@@ -87,13 +101,15 @@ impl Document {
         Ok(changed)
     }
 
-    /// Écrit `text` par remplacement atomique. `force` écrase un fichier modifié ailleurs.
+    /// Écrit `text` par remplacement atomique, avec les fins de ligne du fichier ([`keep_endings`]) : ce qui a été
+    /// écrit se lit dans [`Self::saved_text`]. `force` écrase un fichier modifié ailleurs.
     pub fn save(&mut self, text: &str, force: bool) -> Result<(), Error> {
         // Un lien symbolique doit rester un lien : on écrit sa cible.
         let target = fs::canonicalize(&self.path).unwrap_or_else(|_| self.path.clone());
         if !force && fs::read(&target).is_ok_and(|disk| disk != self.saved.as_bytes()) {
             return Err(Error::Conflict);
         }
+        let text = keep_endings(&self.saved, text).into_owned();
         let dir = target.parent().unwrap_or(Path::new("."));
         let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
         tmp.write_all(text.as_bytes())?;
@@ -102,7 +118,7 @@ impl Document {
         }
         tmp.as_file().sync_all()?;
         tmp.persist(&target).map_err(|e| e.error)?;
-        self.saved = text.to_owned();
+        self.saved = text;
         Ok(())
     }
 }
@@ -116,6 +132,23 @@ mod tests {
         let path = dir.path().join("a.rs");
         fs::write(&path, content).unwrap();
         (dir, path)
+    }
+
+    #[test]
+    fn a_crlf_file_stays_crlf_and_others_are_written_as_typed() {
+        let (_dir, path) = file(b"un\r\ndeux\r\n");
+        let mut doc = Document::open(&path).unwrap();
+        // Entrée au bout de la première ligne : le texte ouvert a un LF seul.
+        let typed = "un\nneuf\r\ndeux\r\n";
+        assert!(doc.is_modified(typed));
+        doc.save(typed, false).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"un\r\nneuf\r\ndeux\r\n");
+        assert_eq!(doc.saved_text(), "un\r\nneuf\r\ndeux\r\n");
+        assert!(!doc.is_modified(typed), "ce qui est affiché est enregistré");
+
+        for before in ["un\ndeux\n", "un\r\ndeux\n", "sans fin de ligne"] {
+            assert_eq!(keep_endings(before, "a\nb\r\n"), "a\nb\r\n", "{before:?}");
+        }
     }
 
     #[test]

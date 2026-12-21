@@ -217,10 +217,15 @@ pub fn stash(
     if patches.is_empty() && added.is_empty() {
         return Err("rien de coché à mettre de côté".into());
     }
-    let index = std::env::temp_dir().join(format!("kiln-stash-index-{}", std::process::id()));
-    let result = stash_into(top, &index, &patches, &added, message);
-    let _ = std::fs::remove_file(&index);
-    result
+    // Un dossier par appel : deux mises de côté en même temps n'écrivent pas dans le même index.
+    let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
+    stash_into(
+        top,
+        &scratch.path().join("index"),
+        &patches,
+        &added,
+        message,
+    )
 }
 
 fn stash_into(
@@ -428,6 +433,7 @@ mod tests {
             &["config", "user.name", "essai"],
             &["config", "user.email", "essai@example.invalid"],
             &["config", "commit.gpgsign", "false"],
+            &["config", "core.autocrlf", "false"],
             &["config", "core.hooksPath", "/dev/null"],
         ] {
             git(args);
@@ -471,6 +477,7 @@ mod tests {
             &["config", "user.name", "essai"],
             &["config", "user.email", "essai@example.invalid"],
             &["config", "commit.gpgsign", "false"],
+            &["config", "core.autocrlf", "false"],
             &["config", "core.hooksPath", "/dev/null"],
         ] {
             git(args);
@@ -546,6 +553,7 @@ mod tests {
             &["config", "user.name", "essai"],
             &["config", "user.email", "essai@example.invalid"],
             &["config", "commit.gpgsign", "false"],
+            &["config", "core.autocrlf", "false"],
             &["config", "core.hooksPath", "/dev/null"],
         ] {
             git(args);
@@ -592,6 +600,7 @@ mod tests {
             &["config", "user.name", "essai"],
             &["config", "user.email", "essai@example.invalid"],
             &["config", "commit.gpgsign", "false"],
+            &["config", "core.autocrlf", "false"],
             &["config", "core.hooksPath", "/dev/null"],
         ] {
             git(args);

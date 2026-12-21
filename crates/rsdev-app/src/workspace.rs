@@ -1442,8 +1442,9 @@ impl Workspace {
         match tab.document.save(&text, force) {
             Ok(()) => {
                 tab.modified = false;
+                let written = tab.document.saved_text().to_owned();
                 self.keep_version(&path, &before, cx);
-                self.keep_version(&path, &text, cx);
+                self.keep_version(&path, &written, cx);
                 self.sync_saved(&path);
                 self.remote_push_saved(&path, cx);
                 self.plugin_hooks(&path, window, cx);
@@ -1697,8 +1698,9 @@ impl Workspace {
                 return false;
             }
             self.tabs[ix].modified = false;
+            let written = self.tabs[ix].document.saved_text().to_owned();
             self.keep_version(&path, &before, cx);
-            self.keep_version(&path, &text, cx);
+            self.keep_version(&path, &written, cx);
             self.sync_saved(&path);
             self.security.update(cx, |security, cx| security.rescan(cx));
         }

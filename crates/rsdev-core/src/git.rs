@@ -944,6 +944,7 @@ pub fn switch(root: &Path, branch: &str, create: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
     use std::fs;
     use std::process::Command;
 
@@ -958,6 +959,7 @@ mod tests {
             &["config", "user.name", "essai"],
             &["config", "user.email", "essai@example.invalid"],
             &["config", "commit.gpgsign", "false"],
+            &["config", "core.autocrlf", "false"],
             &["config", "core.hooksPath", "/dev/null"],
         ] {
             git(&root, args).unwrap();
@@ -1019,6 +1021,7 @@ mod tests {
             &["config", "user.name", "essai"],
             &["config", "user.email", "essai@example.invalid"],
             &["config", "commit.gpgsign", "false"],
+            &["config", "core.autocrlf", "false"],
             &["config", "core.hooksPath", "/dev/null"],
         ] {
             git(&root, args).unwrap();
@@ -1039,6 +1042,70 @@ mod tests {
         assert_eq!(fs::read_to_string(root.join("a")).unwrap(), "un\n");
         let line = &blame(&root.join("a"), i64::MAX / 2)[0];
         assert!(line.starts_with("essai, il y a ") && line.ends_with("· premier"));
+    }
+
+    /// Le réglage par défaut de Git pour Windows, essayé partout : la copie de travail est en CRLF, le dépôt en LF.
+    #[test]
+    fn with_autocrlf_the_gestures_keep_crlf_on_disk_and_lf_in_the_repository() {
+        let (_dir, root) = repository();
+        git(&root, &["config", "core.autocrlf", "true"]).unwrap();
+        let path = root.join("a");
+        let read = || fs::read_to_string(&path).unwrap();
+        let stored = || git(&root, &["show", "HEAD:a"]).unwrap();
+        let crlf = |lines: &[&str]| lines.join("\r\n") + "\r\n";
+        let commit_all = |message: &str| {
+            let files = changed_files(&root).unwrap().1;
+            commit(&root, &files, message).unwrap();
+        };
+        let base = ["1", "2", "3", "4", "5"];
+        fs::write(&path, crlf(&base)).unwrap();
+        commit_all("base");
+        assert!(!stored().contains('\r'));
+
+        // Restaurer, puis annuler un bloc dans l'éditeur.
+        let edited = crlf(&["1", "DEUX", "3", "4", "5"]);
+        fs::write(&path, &edited).unwrap();
+        let files = changed_files(&root).unwrap().1;
+        restore(&root, &files[0]).unwrap();
+        assert_eq!(read(), crlf(&base));
+        let old = crate::changes::committed(&path).unwrap();
+        let marks = crate::changes::marks(&old, &edited);
+        assert_eq!(marks.len(), 1);
+        let (range, put) = crate::changes::revert(&old, &edited, &marks[0]);
+        let mut text = edited.clone();
+        text.replace_range(range, &put);
+        assert_eq!(text, crlf(&base));
+
+        // Valider un bloc sur deux, mettre l'autre de côté, le reprendre.
+        fs::write(&path, crlf(&["UN", "2", "3", "4", "CINQ"])).unwrap();
+        let (top, files) = changed_files(&root).unwrap();
+        let second = HashMap::from([("a".to_owned(), HashSet::from([1]))]);
+        crate::partial::commit(&top, &files, &second, "le premier bloc").unwrap();
+        assert_eq!(stored(), "UN\n2\n3\n4\n5\n");
+        let files = changed_files(&root).unwrap().1;
+        crate::partial::stash(&top, &files, &HashMap::new(), "le reste").unwrap();
+        assert_eq!(read(), crlf(&["UN", "2", "3", "4", "5"]));
+        crate::gitops::stash_apply(&root, 0, true).unwrap();
+        assert_eq!(read(), crlf(&["UN", "2", "3", "4", "CINQ"]));
+        let lines = blame_details(&path, 0);
+        assert!(lines[0].committed() && !lines[4].committed());
+        commit_all("le second bloc");
+
+        // Un conflit se tranche bloc par bloc sans mélanger les fins de ligne.
+        git(&root, &["switch", "-qc", "autre"]).unwrap();
+        fs::write(&path, crlf(&["UN", "eux", "3", "4", "CINQ"])).unwrap();
+        commit_all("eux");
+        git(&root, &["switch", "-q", "main"]).unwrap();
+        fs::write(&path, crlf(&["UN", "nous", "3", "4", "CINQ"])).unwrap();
+        commit_all("nous");
+        assert!(crate::merge::merge(&root, "autre").is_err());
+        let segments = crate::merge::parse(&crate::merge::read_conflict(&root, "a").unwrap());
+        let both = [Some(crate::merge::Choice::OursThenTheirs)];
+        let resolved = crate::merge::assemble(&segments, &both);
+        assert_eq!(resolved, crlf(&["UN", "nous", "eux", "3", "4", "CINQ"]));
+        crate::merge::mark_resolved(&root, "a", &resolved).unwrap();
+        crate::merge::continue_operation(&root).unwrap();
+        assert_eq!(stored(), "UN\nnous\neux\n3\n4\nCINQ\n");
     }
 
     #[test]
@@ -1217,6 +1284,7 @@ mod tests {
         run(&["config", "user.name", "t"]);
         run(&["config", "user.email", "t@t"]);
         run(&["config", "commit.gpgsign", "false"]);
+        run(&["config", "core.autocrlf", "false"]);
         write("base\n");
         run(&["add", "a"]);
         run(&["commit", "-qm", "base"]);
@@ -1296,6 +1364,7 @@ mod tests {
         run(&["config", "user.name", "t"]);
         run(&["config", "user.email", "t@t"]);
         run(&["config", "commit.gpgsign", "false"]);
+        run(&["config", "core.autocrlf", "false"]);
         std::fs::write(root.join("a"), "1").unwrap();
         run(&["add", "a"]);
         run(&["commit", "-qm", "premier"]);
