@@ -1,4 +1,4 @@
-//! La fenêtre : le cadre sombre à gauche, l'écran à droite. Avec `--ecran`, rien n'est lu ni installé.
+//! La fenêtre, aux couleurs de Kiln : les étapes à même le châssis à gauche, l'écran dans un îlot à droite. Avec `--ecran`, rien n'est lu ni installé.
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -7,13 +7,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gabarit_gpui::motion::{GMotion, GMotionExt, spring_to};
-use gabarit_gpui::theme::{ActiveTheme, GTextExt, alpha, hsla};
-use gabarit_gpui::tokens::{palette, radius, text};
-use gabarit_gpui::{GBanner, GButton, GCheckbox, GCloseButton, GTone, icon, motion, relief};
+use gabarit_gpui::theme::{self, ActiveTheme, GTextExt, alpha, hsla};
+use gabarit_gpui::tokens::{GRgba, palette, text};
+use gabarit_gpui::{GBanner, GButton, GCheckbox, GCloseButton, GTone, icon, motion};
 use gpui::{
-    AnyElement, App, Context, Div, ElementId, IntoElement, PathPromptOptions, Render, Role,
+    AnyElement, App, Context, Div, ElementId, Hsla, IntoElement, PathPromptOptions, Render, Role,
     SharedString, Window, WindowControlArea, div, img, linear_color_stop, linear_gradient,
-    prelude::*, px, relative,
+    prelude::*, px, relative, rgb,
 };
 
 use crate::dossier::{self, Interdits};
@@ -80,6 +80,8 @@ pub struct Depart {
 }
 
 pub struct Installation {
+    /// Le mode pour lequel la couleur du bouton principal a été posée.
+    accent_sombre: Option<bool>,
     produit: Produit,
     installe: Option<Installe>,
     msi: Option<PathBuf>,
@@ -101,9 +103,59 @@ pub struct Installation {
     occupe: Rc<Cell<bool>>,
 }
 
-/// Le cyan de la marque (la lueur du « K »).
-fn cyan() -> gpui::Hsla {
-    hsla(palette::CYAN_400)
+/// Les couleurs de Kiln (`crates/rsdev-app/themes/rsdev.json`, « Nuit » et « Jour ») : l'installeur est sa première fenêtre.
+struct Teintes {
+    /// La lumière, en haut du châssis, puis le châssis.
+    haut: Hsla,
+    chassis: Hsla,
+    /// L'îlot, et les champs posés dessus.
+    ilot: Hsla,
+    champ: Hsla,
+    trait_: Hsla,
+    texte: Hsla,
+    discret: Hsla,
+    /// Ce qui est actif, et son voile.
+    lumiere: Hsla,
+    choisi: Hsla,
+}
+
+fn teintes(cx: &App) -> Teintes {
+    let c = |hexa: u32| Hsla::from(rgb(hexa));
+    if cx.theme().is_dark() {
+        Teintes {
+            haut: c(0x12384C),
+            chassis: c(0x070C15),
+            ilot: c(0x101A28),
+            champ: c(0x0C1420),
+            trait_: c(0x1F2D40),
+            texte: c(0xDDE7F1),
+            discret: c(0x8A9DB3),
+            lumiere: c(0x3BD6FF),
+            choisi: alpha(c(0x3BD6FF), 0.2),
+        }
+    } else {
+        Teintes {
+            haut: c(0xBFE3EF),
+            chassis: c(0xDFE7EF),
+            ilot: c(0xFCFDFE),
+            champ: c(0xF1F5F9),
+            trait_: c(0xCFDAE5),
+            texte: c(0x13212F),
+            discret: c(0x506275),
+            lumiere: c(0x006C8A),
+            choisi: alpha(c(0x006C8A), 0.2),
+        }
+    }
+}
+
+/// Un champ ou un encart : une surface pleine et un trait fin, sans relief.
+fn encart(cx: &App) -> Div {
+    let k = teintes(cx);
+    div()
+        .rounded(px(10.))
+        .border_1()
+        .border_color(k.trait_)
+        .bg(k.champ)
 }
 
 impl Installation {
@@ -128,6 +180,7 @@ impl Installation {
             (None, None, None) => Ecran::Accueil,
         };
         let mut me = Installation {
+            accent_sombre: None,
             produit: depart.produit,
             installe: depart.installe,
             msi: depart.msi,
@@ -420,25 +473,35 @@ fn montrer(chemin: &Path) -> String {
 
 impl Render for Installation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = cx.theme().colors;
+        // Le bouton principal suit la lumière du mode : cyan sur la nuit, bleu canard en plein jour.
+        let sombre = cx.theme().is_dark();
+        if self.accent_sombre != Some(sombre) {
+            self.accent_sombre = Some(sombre);
+            let accent = GRgba::hex(if sombre { 0x3BD6FF } else { 0x006C8A });
+            cx.defer(move |cx| theme::set_accent(Some(accent), cx));
+        }
+        let k = teintes(cx);
         div()
             .size_full()
             .flex()
             .flex_row()
-            .bg(colors.background)
+            .text_color(k.texte)
+            .bg(linear_gradient(
+                180.,
+                linear_color_stop(k.haut, 0.),
+                linear_color_stop(k.chassis, 0.55),
+            ))
             .child(self.cadre(window, cx))
             .child(self.page(window, cx))
     }
 }
 
 impl Installation {
-    /// Le cadre sombre de gauche : la marque, le nom, la version, les étapes. On y déplace la fenêtre.
+    /// La colonne de gauche, à même le châssis : la marque, le nom, la version, les étapes. On y déplace la fenêtre.
     fn cadre(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let frame = cx.theme().frame;
+        let k = teintes(cx);
         let logo = div()
-            .size(px(92.))
-            .rounded(px(24.))
-            .shadow(vec![relief::glow(cyan(), 42.)])
+            .size(px(60.))
             .child(img("marque.png").size_full())
             .g_enter("marque", GMotion::pop(), cx);
         let etape = self.ecran.etape();
@@ -455,7 +518,7 @@ impl Installation {
             _ => "Opération",
         };
         let echoue = self.ecran == Ecran::Erreur;
-        let etapes = div().flex().flex_col().gap(px(12.)).w_full().children(
+        let etapes = div().flex().flex_col().gap(px(2.)).w_full().children(
             [
                 premiere,
                 deuxieme,
@@ -464,83 +527,99 @@ impl Installation {
             .into_iter()
             .enumerate()
             .map(|(i, nom)| {
-                let faite = i < etape || (i == 2 && etape == 2 && !echoue);
+                // Une opération interrompue n'est pas faite.
+                let faite = (i < etape && !(echoue && i == 1)) || (i == 2 && etape == 2 && !echoue);
                 let courante = i == etape;
-                let point = if echoue && courante {
-                    div()
-                        .size(px(10.))
-                        .rounded_full()
-                        .bg(cx.theme().colors.error)
-                } else if faite || courante {
-                    div()
-                        .size(px(10.))
-                        .rounded_full()
-                        .bg(cyan())
-                        .shadow(vec![relief::glow(cyan(), 8.)])
+                let rouge = cx.theme().colors.error_text;
+                let signe = if echoue && courante {
+                    icon("warning-circle", px(16.), rouge).into_any_element()
+                } else if faite {
+                    icon("check-circle-fill", px(16.), k.lumiere).into_any_element()
                 } else {
+                    let couleur = if courante { k.lumiere } else { k.discret };
                     div()
-                        .size(px(10.))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(frame.rim)
+                        .size(px(16.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .size(px(12.))
+                                .rounded_full()
+                                .border_2()
+                                .border_color(couleur),
+                        )
+                        .into_any_element()
                 };
-                div().flex().items_center().gap(px(10.)).child(point).child(
-                    div()
-                        .g_text(text::CALLOUT)
-                        .text_color(if courante {
-                            frame.text
-                        } else {
-                            frame.text_discret
-                        })
-                        .child(nom),
-                )
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .h(px(32.))
+                    .px(px(10.))
+                    .gap(px(10.))
+                    .rounded(px(7.))
+                    .when(courante, |ligne| {
+                        ligne.bg(k.choisi).child(
+                            div()
+                                .absolute()
+                                .left(px(-12.))
+                                .top(px(7.))
+                                .w(px(3.))
+                                .h(px(18.))
+                                .rounded_r(px(3.))
+                                .bg(k.lumiere),
+                        )
+                    })
+                    .child(signe)
+                    .child(
+                        div()
+                            .g_text(text::CALLOUT)
+                            .text_color(if courante { k.texte } else { k.discret })
+                            .child(nom),
+                    )
             }),
         );
         let cadre = div()
             .id("cadre")
             .flex_none()
-            .w(px(216.))
+            .w(px(192.))
             .h_full()
             .flex()
             .flex_col()
-            .items_center()
-            .pt(px(66.))
-            .pb(px(30.))
-            .px(px(28.))
-            .bg(linear_gradient(
-                180.,
-                linear_color_stop(hsla(palette::GRAPHITE_850), 0.),
-                linear_color_stop(frame.ground, 0.75),
-            ))
-            .border_r_1()
-            .border_color(frame.line)
+            .pt(px(40.))
+            .pb(px(20.))
+            .px(px(12.))
             .window_control_area(WindowControlArea::Drag)
-            .child(logo)
+            // La marque porte sa propre marge : décalée, elle s'aligne sur le nom.
+            .child(div().px(px(4.)).child(logo))
             .child(
                 div()
-                    .mt(px(20.))
+                    .px(px(10.))
+                    .mt(px(14.))
                     .g_text(text::TITLE_3)
-                    .text_color(frame.text)
+                    .text_color(k.texte)
                     .child(self.produit.nom.clone()),
             )
             .child(
                 div()
+                    .px(px(10.))
                     .mt(px(2.))
                     .g_text(text::CAPTION)
-                    .text_color(frame.text_discret)
+                    .text_color(k.discret)
                     .child(format!("Version {}", self.produit.numero())),
             )
             .when(!self.produit.est_kiln(), |c| {
                 c.child(
                     div()
+                        .px(px(10.))
                         .mt(px(6.))
                         .g_text(text::CAPTION)
                         .text_color(hsla(palette::AMBER_300))
                         .child("Paquet d'essai"),
                 )
             })
-            .child(div().flex_1())
-            .child(etapes);
+            .child(div().mt(px(26.)).w_full().child(etapes));
         gabarit_gpui::bars::window_drag(cadre, "cadre-glisser", window, cx)
     }
 
@@ -557,17 +636,23 @@ impl Installation {
         };
         let id = ElementId::Name(SharedString::new_static(self.ecran.nom()));
         let occupe = self.occupe.get();
-        relief::page_ground(cx)
+        let k = teintes(cx);
+        div()
             .relative()
             .flex_1()
             .min_w_0()
             .overflow_hidden()
-            .h_full()
+            .my(px(8.))
+            .mr(px(8.))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(k.trait_)
+            .bg(k.ilot)
             .flex()
             .flex_col()
-            .px(px(32.))
-            .pt(px(44.))
-            .pb(px(24.))
+            .px(px(28.))
+            .pt(px(40.))
+            .pb(px(20.))
             .child(
                 div()
                     .flex_1()
@@ -591,22 +676,17 @@ impl Installation {
             )
             .when(!occupe, |page| {
                 page.child(
-                    div()
-                        .absolute()
-                        .top(px(10.))
-                        .right(px(10.))
-                        .occlude()
-                        .child(
-                            GCloseButton::new("fermer")
-                                .label("Fermer l'installeur")
-                                .on_click(cx.listener(|me, _, _, cx| me.fermer(cx))),
-                        ),
+                    div().absolute().top(px(8.)).right(px(8.)).occlude().child(
+                        GCloseButton::new("fermer")
+                            .label("Fermer l'installeur")
+                            .on_click(cx.listener(|me, _, _, cx| me.fermer(cx))),
+                    ),
                 )
             })
     }
 
     fn titre(titre: impl Into<SharedString>, resume: impl Into<SharedString>, cx: &App) -> Div {
-        let colors = cx.theme().colors;
+        let k = teintes(cx);
         div()
             .flex()
             .flex_col()
@@ -616,13 +696,13 @@ impl Installation {
                     .id("titre")
                     .role(Role::Heading)
                     .g_text(text::TITLE_2)
-                    .text_color(colors.text_primary)
+                    .text_color(k.texte)
                     .child(titre.into()),
             )
             .child(
                 div()
                     .g_text(text::CALLOUT)
-                    .text_color(colors.text_secondary)
+                    .text_color(k.discret)
                     .child(resume.into()),
             )
     }
@@ -630,44 +710,75 @@ impl Installation {
     /// L'emplacement choisi, « Changer… », et ce qui ne va pas.
     fn emplacement(&self, cx: &mut Context<Self>) -> Div {
         let colors = cx.theme().colors;
+        let k = teintes(cx);
+        let ligne = |nom: &'static str, texte: &'static str| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(icon(nom, px(16.), k.lumiere))
+                .child(
+                    div()
+                        .flex_1()
+                        .g_text(text::FOOTNOTE)
+                        .text_color(k.discret)
+                        .child(texte),
+                )
+        };
         let note: AnyElement = match &self.refus {
             Some(refus) => div()
                 .flex()
-                .gap(px(6.))
-                .child(icon("warning-circle", px(14.), colors.error_text).mt(px(1.)))
-                .child(div().flex_1().g_text(text::FOOTNOTE).text_color(colors.error_text).child(refus.clone()))
+                .gap(px(10.))
+                .child(icon("warning-circle", px(16.), colors.error_text).mt(px(1.)))
+                .child(
+                    div()
+                        .flex_1()
+                        .g_text(text::FOOTNOTE)
+                        .text_color(colors.error_text)
+                        .child(refus.clone()),
+                )
                 .into_any_element(),
             None => div()
-                .g_text(text::FOOTNOTE)
-                .text_color(colors.text_discret)
-                .child("Pour vous seul, sans droits d'administrateur. Vos réglages restent à part, dans %APPDATA%\\RSDev.")
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .child(ligne(
+                    "shield-check",
+                    "Pour vous seul, sans droits d'administrateur.",
+                ))
+                .child(ligne(
+                    "arrows-clockwise",
+                    "Vos réglages restent à part, dans %APPDATA%\\RSDev.",
+                ))
                 .into_any_element(),
         };
-        relief::card(px(radius::LG), cx)
-            .mt(px(22.))
-            .p(px(16.))
+        div()
+            .mt(px(24.))
             .flex()
             .flex_col()
-            .gap(px(10.))
+            .gap(px(8.))
             .child(
                 div()
                     .g_text(text::FOOTNOTE)
-                    .text_color(colors.text_discret)
+                    .text_color(k.discret)
                     .child("Emplacement"),
             )
             .child(
-                div()
+                encart(cx)
+                    .h(px(44.))
+                    .pl(px(12.))
+                    .pr(px(7.))
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .child(icon("folder", px(18.), colors.text_secondary))
+                    .child(icon("folder", px(18.), k.lumiere))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
                             .g_text(text::BODY)
-                            .text_color(colors.text_primary)
+                            .text_color(k.texte)
                             .child(montrer(&self.choisi)),
                     )
                     .child(
@@ -675,7 +786,7 @@ impl Installation {
                             .on_click(cx.listener(|me, _, _, cx| me.choisir_le_dossier(cx))),
                     ),
             )
-            .child(note)
+            .child(div().mt(px(12.)).child(note))
     }
 
     fn accueil(&mut self, cx: &mut Context<Self>) -> (Div, Vec<AnyElement>) {
@@ -688,7 +799,6 @@ impl Installation {
             .child(self.emplacement(cx));
         let installer = GButton::new("installer", "Installer")
             .primary()
-            .regular()
             .disabled(self.refus.is_some())
             .on_click(cx.listener(|me, _, _, cx| {
                 let dossier = me.choisi.clone();
@@ -697,9 +807,9 @@ impl Installation {
         (contenu, vec![installer.into_any_element()])
     }
 
-    /// Une tuile de l'écran « déjà installé ».
+    /// Un choix de l'écran « déjà installé » : une ligne, comme dans les réglages de Kiln.
     #[allow(clippy::too_many_arguments)]
-    fn tuile(
+    fn choix(
         &self,
         id: &'static str,
         nom_icone: &'static str,
@@ -710,62 +820,54 @@ impl Installation {
         action: impl Fn(&mut Self, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
-        let colors = cx.theme().colors;
-        let teinte = if danger {
-            colors.error_text
-        } else {
-            colors.text_primary
-        };
-        let fond_icone = if danger {
-            alpha(colors.error, 0.12)
-        } else {
-            alpha(cyan(), 0.16)
-        };
-        let couleur_icone = if danger {
-            colors.error_text
-        } else if cx.theme().is_dark() {
-            cyan()
-        } else {
-            hsla(palette::INDIGO_600)
-        };
-        relief::card(px(radius::LG), cx)
+        let k = teintes(cx);
+        let rouge = cx.theme().colors.error_text;
+        let survol = if danger { alpha(rouge, 0.14) } else { k.choisi };
+        div()
             .id(id)
             .role(Role::Button)
             .aria_label(SharedString::from(titre.clone()))
-            .flex_1()
-            .min_w_0()
-            .p(px(14.))
+            .tab_index(0)
+            .h(px(52.))
+            .px(px(12.))
             .flex()
-            .flex_col()
-            .gap(px(8.))
-            .when(active, |t| {
-                t.cursor_pointer()
-                    .hover(move |s| {
-                        s.border_color(if danger {
-                            alpha(colors.error, 0.5)
-                        } else {
-                            colors.border
-                        })
-                    })
+            .items_center()
+            .gap(px(12.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .when(active, |ligne| {
+                ligne
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(survol))
+                    .focus_visible(move |s| s.border_color(k.lumiere))
                     .on_click(cx.listener(move |me, _, _, cx| action(me, cx)))
             })
-            .when(!active, |t| t.opacity(0.45))
+            .when(!active, |ligne| ligne.opacity(0.45))
+            .child(icon(
+                nom_icone,
+                px(20.),
+                if danger { rouge } else { k.lumiere },
+            ))
             .child(
                 div()
-                    .size(px(30.))
-                    .rounded(px(radius::MD))
+                    .flex_1()
+                    .min_w_0()
                     .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(fond_icone)
-                    .child(icon(nom_icone, px(17.), couleur_icone)),
-            )
-            .child(div().g_text(text::HEADLINE).text_color(teinte).child(titre))
-            .child(
-                div()
-                    .g_text(text::FOOTNOTE)
-                    .text_color(colors.text_secondary)
-                    .child(detail),
+                    .flex_col()
+                    .child(
+                        div()
+                            .g_text(text::HEADLINE)
+                            .text_color(if danger { rouge } else { k.texte })
+                            .child(titre),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .g_text(text::FOOTNOTE)
+                            .text_color(k.discret)
+                            .child(detail),
+                    ),
             )
     }
 
@@ -810,7 +912,7 @@ impl Installation {
                     Operation::MettreAJour,
                 ),
             };
-        let maj = self.tuile(
+        let maj = self.choix(
             "mettre-a-jour",
             icone_maj,
             titre_maj,
@@ -820,7 +922,7 @@ impl Installation {
             move |me, cx| me.lancer(operation.clone(), cx),
             cx,
         );
-        let reparer = self.tuile(
+        let reparer = self.choix(
             "reparer",
             "hammer",
             "Réparer".into(),
@@ -830,7 +932,7 @@ impl Installation {
             |me, cx| me.lancer(Operation::Reparer, cx),
             cx,
         );
-        let deplacer = self.tuile(
+        let deplacer = self.choix(
             "deplacer",
             "folder",
             "Déplacer".into(),
@@ -844,7 +946,7 @@ impl Installation {
             |me, cx| me.aller(Ecran::Deplacer, cx),
             cx,
         );
-        let desinstaller = self.tuile(
+        let desinstaller = self.choix(
             "desinstaller",
             "trash",
             "Désinstaller".into(),
@@ -861,18 +963,15 @@ impl Installation {
             .child(Self::titre("Kiln est déjà installé", resume, cx))
             .child(
                 div()
-                    .mt(px(20.))
+                    .mt(px(16.))
+                    .mx(px(-12.))
                     .flex()
                     .flex_col()
-                    .gap(px(12.))
-                    .child(div().flex().gap(px(12.)).child(maj).child(reparer))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(12.))
-                            .child(deplacer)
-                            .child(desinstaller),
-                    ),
+                    .gap(px(2.))
+                    .child(maj)
+                    .child(reparer)
+                    .child(deplacer)
+                    .child(desinstaller),
             );
         (contenu, Vec::new())
     }
@@ -891,11 +990,9 @@ impl Installation {
             ))
             .child(self.emplacement(cx));
         let retour = GButton::new("retour", "Retour")
-            .regular()
             .on_click(cx.listener(|me, _, _, cx| me.aller(Ecran::Existant, cx)));
         let deplacer = GButton::new("deplacer-ici", "Déplacer")
             .primary()
-            .regular()
             .disabled(self.refus.is_some())
             .on_click(cx.listener(|me, _, _, cx| {
                 let dossier = me.choisi.clone();
@@ -921,7 +1018,7 @@ impl Installation {
         } else {
             format!("Ce dossier : {donnees}.")
         };
-        let carte = relief::card(px(radius::LG), cx)
+        let carte = encart(cx)
             .mt(px(22.))
             .p(px(16.))
             .flex()
@@ -961,7 +1058,6 @@ impl Installation {
             ))
             .child(carte);
         let retour = GButton::new("retour", "Retour")
-            .regular()
             .on_click(cx.listener(|me, _, _, cx| me.aller(Ecran::Existant, cx)));
         let effacer = self.effacer && permis;
         let desinstaller = GButton::new(
@@ -973,7 +1069,6 @@ impl Installation {
             },
         )
         .danger()
-        .regular()
         .on_click(cx.listener(move |me, _, _, cx| me.lancer(Operation::Desinstaller(effacer), cx)));
         (
             contenu,
@@ -985,15 +1080,8 @@ impl Installation {
         let colors = cx.theme().colors;
         let operation = self.operation.clone().unwrap_or(Operation::MettreAJour);
         let fraction = self.fraction.clamp(0., 1.);
-        let remplissage = div()
-            .h_full()
-            .rounded_full()
-            .bg(linear_gradient(
-                90.,
-                linear_color_stop(cyan(), 0.),
-                linear_color_stop(hsla(palette::INDIGO_400), 1.),
-            ))
-            .shadow(vec![relief::glow(cyan(), 10.)]);
+        let k = teintes(cx);
+        let remplissage = div().h_full().rounded_full().bg(k.lumiere);
         let remplissage = spring_to(
             remplissage,
             "remplissage",
@@ -1011,10 +1099,9 @@ impl Installation {
             )))
             .mt(px(34.))
             .w_full()
-            .h(px(10.))
+            .h(px(6.))
             .rounded_full()
-            .bg(colors.track)
-            .shadow(vec![relief::hollow(0.18)])
+            .bg(k.trait_)
             .child(remplissage);
         let contenu = div()
             .child(Self::titre(
@@ -1089,14 +1176,7 @@ impl Installation {
             }
         };
         let signe = div()
-            .size(px(46.))
-            .rounded_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(alpha(colors.success, 0.14))
-            .shadow(vec![relief::glow(colors.success, 18.)])
-            .child(icon("check-circle-fill", px(30.), colors.success))
+            .child(icon("check-circle-fill", px(36.), colors.success))
             .g_enter("signe", GMotion::pop().on_spring(motion::BOUNCY), cx);
         let mut contenu = div()
             .child(signe)
@@ -1133,14 +1213,12 @@ impl Installation {
             }
             boutons.push(
                 GButton::new("fermer-fin", "Fermer")
-                    .regular()
                     .on_click(cx.listener(|me, _, _, cx| me.fermer(cx)))
                     .into_any_element(),
             );
             boutons.push(
                 GButton::new("ouvrir", "Ouvrir Kiln")
                     .primary()
-                    .regular()
                     .on_click(cx.listener(|me, _, _, cx| me.ouvrir_kiln(cx)))
                     .into_any_element(),
             );
@@ -1148,7 +1226,6 @@ impl Installation {
             boutons.push(
                 GButton::new("fermer-fin", "Fermer")
                     .primary()
-                    .regular()
                     .on_click(cx.listener(|me, _, _, cx| me.fermer(cx)))
                     .into_any_element(),
             );
@@ -1168,13 +1245,7 @@ impl Installation {
             journal: None,
         });
         let signe = div()
-            .size(px(46.))
-            .rounded_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(alpha(colors.error, 0.12))
-            .child(icon("warning-circle", px(28.), colors.error_text))
+            .child(icon("warning-circle", px(36.), colors.error_text))
             .g_enter("signe-erreur", GMotion::pop(), cx);
         let mut contenu = div()
             .child(signe)
@@ -1186,7 +1257,7 @@ impl Installation {
         if let Some(journal) = &echec.journal {
             let chemin = journal.clone();
             contenu = contenu.child(
-                relief::card(px(radius::LG), cx)
+                encart(cx)
                     .mt(px(18.))
                     .p(px(14.))
                     .flex()
@@ -1231,7 +1302,6 @@ impl Installation {
         if self.msi.is_some() || self.essai {
             boutons.push(
                 GButton::new("recommencer", "Recommencer")
-                    .regular()
                     .on_click(cx.listener(|me, _, _, cx| {
                         me.recommencer(cx);
                     }))
@@ -1241,7 +1311,6 @@ impl Installation {
         boutons.push(
             GButton::new("fermer-erreur", "Fermer")
                 .primary()
-                .regular()
                 .on_click(cx.listener(|me, _, _, cx| me.fermer(cx)))
                 .into_any_element(),
         );

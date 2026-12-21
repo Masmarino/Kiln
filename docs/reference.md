@@ -105,6 +105,8 @@ gh api -X POST repos/Masmarino/kiln/actions/runners/registration-token -q .token
 
 Ensuite, depuis n'importe où : `gh workflow run windows.yml`, puis `gh run download -n kiln-windows`.
 
+L'installeur reprend les couleurs et la forme de Kiln (« Nuit » ou « Jour » selon Windows : châssis éclairé, contenu dans un
+îlot) ; s'ils changent dans `themes/rsdev.json`, `teintes` est à suivre dans `src/ecran.rs`.
 L'installeur est un petit programme à part (`packaging/windows/installation`, son propre espace Cargo : il prend les
 composants de Gabarit, donc un autre GPUI que l'application). Ses écrans se voient sans Windows, et son mécanisme s'essaie
 sur un produit « Kiln Essai » qui ne touche pas au vrai :
