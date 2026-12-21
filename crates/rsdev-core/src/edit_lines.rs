@@ -52,11 +52,18 @@ fn ending_before(text: &str, at: usize) -> usize {
 
 /// Ce qui ouvre et ferme un commentaire de ligne pour ce fichier.
 pub fn comment_marks(path: &Path) -> Option<(&'static str, &'static str)> {
+    if matches!(
+        crate::language::language_for(path),
+        "dockerfile" | "make" | "cmake" | "ruby" | "elixir" | "graphql"
+    ) {
+        return Some(("#", ""));
+    }
     let name = path.file_name()?.to_str()?;
     let extension = path.extension().and_then(|e| e.to_str()).unwrap_or(name);
     Some(match extension {
         "rs" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "java" | "kt" | "go" | "c" | "h"
-        | "cpp" | "hpp" | "cc" | "swift" | "scss" | "less" | "proto" => ("//", ""),
+        | "cpp" | "hpp" | "cc" | "swift" | "scss" | "less" | "proto" | "php" | "cs" | "zig"
+        | "scala" => ("//", ""),
         "py" | "sh" | "zsh" | "bash" | "toml" | "yaml" | "yml" | "rb" | "Makefile"
         | "Dockerfile" | "env" | "properties" | ".gitignore" | ".env" => ("#", ""),
         "sql" | "lua" => ("--", ""),
@@ -69,8 +76,19 @@ pub fn comment_marks(path: &Path) -> Option<(&'static str, &'static str)> {
 /// Commente les lignes, ou les décommente si toutes le sont déjà.
 pub fn toggle_comment(text: &str, selection: Range<usize>, (open, close): (&str, &str)) -> Change {
     let range = block(text, &selection);
-    let nl = newline(text);
-    let lines: Vec<&str> = text[range.clone()].split(nl).collect();
+    // Ligne par ligne, chacune avec sa fin : Entrée insère un `\n` seul, un fichier en `\r\n` est donc mélangé tant qu'il n'est
+    // pas enregistré.
+    let (lines, endings): (Vec<&str>, Vec<&str>) = text[range.clone()]
+        .split_inclusive('\n')
+        .map(|line| {
+            let content = line.strip_suffix('\n').unwrap_or(line);
+            let content = match line.len() - content.len() {
+                0 => content,
+                _ => content.strip_suffix('\r').unwrap_or(content),
+            };
+            line.split_at(content.len())
+        })
+        .unzip();
     let written = || lines.iter().filter(|l| !l.trim().is_empty());
     let indent = written()
         .map(|l| l.len() - l.trim_start().len())
@@ -106,7 +124,11 @@ pub fn toggle_comment(text: &str, selection: Range<usize>, (open, close): (&str,
             }
         })
         .collect();
-    let new = changed.join(nl);
+    let new: String = changed
+        .iter()
+        .zip(&endings)
+        .flat_map(|(line, ending)| [line.as_str(), ending])
+        .collect();
     let selection = if selection.is_empty() {
         // Sans sélection, le curseur passe à la ligne suivante : on commente en série.
         let next = range.start + new.len() + ending_after(text, range.end);
@@ -270,5 +292,16 @@ mod tests {
         assert_eq!(dup.selection, 9..9);
         assert_eq!(apply(text, &delete(text, 3..3)), "a\r\nc");
         assert_eq!(apply(text, &delete(text, 6..6)), "a\r\nb");
+    }
+
+    #[test]
+    fn a_file_with_mixed_line_endings_is_commented_whole() {
+        // Entrée insère un LF seul : un fichier en CRLF est mélangé tant qu'il n'est pas enregistré.
+        let text = "un\r\ndeux\ntrois\r\nquatre\r\n";
+        let all = toggle_comment(text, 0..text.len(), ("//", ""));
+        let commented = apply(text, &all);
+        assert_eq!(commented, "// un\r\n// deux\n// trois\r\n// quatre\r\n");
+        let back = toggle_comment(&commented, 0..commented.len(), ("//", ""));
+        assert_eq!(apply(&commented, &back), text);
     }
 }
