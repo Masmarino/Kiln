@@ -226,6 +226,24 @@ mod tests {
     }
 
     #[test]
+    fn reverting_keeps_the_windows_line_endings_of_the_file() {
+        // Le commit (lu par `git show`) a des `\n`, le fichier ouvert des `\r\n`.
+        for (old, new, expected) in [
+            ("a\nb\nc\n", "a\r\nB\r\nc\r\n", "a\r\nb\r\nc\r\n"),
+            ("a\nb\nc\n", "a\r\nc\r\n", "a\r\nb\r\nc\r\n"),
+            ("a\nb", "a\r\nb\r\nx", "a\r\nb"),
+            ("a\nb", "a\r\nB", "a\r\nb"),
+        ] {
+            let mut text = new.to_owned();
+            for mark in marks(old, new).iter().rev() {
+                let (range, put) = revert(old, &text, mark);
+                text.replace_range(range, &put);
+            }
+            assert_eq!(text, expected, "{old:?} {new:?}");
+        }
+    }
+
+    #[test]
     fn the_change_under_and_around_a_line_is_found() {
         let found = marks("a\nb\nc\nd\n", "A\nb\nd\n");
         assert_eq!(at_line(&found, 0).unwrap().kind, Kind::Modified);
