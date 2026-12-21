@@ -4,7 +4,7 @@ Kiln, by SkollN : un IDE écrit en Rust avec [GPUI](https://www.gpui.rs), pour m
 TypeScript et JavaScript (Angular, React, Vue, Svelte, NestJS), Java, Kotlin, Go, Python, C, C++ et Swift ; Git,
 débogueur, bases de données, services, Docker, Kubernetes, GitHub et audit de sécurité dans la même fenêtre.
 
-Version 0.1.1, publiée ; le développement continue. Voir « Ce qui reste à faire ».
+Version 0.1.2, publiée ; le développement continue. Voir « Ce qui reste à faire ».
 
 | Système | État |
 | --- | --- |
@@ -53,11 +53,11 @@ Des paquets x64, pour Debian et Ubuntu (`.deb`) et pour Fedora et proches (`.rpm
 Ubuntu 22.04 ou plus récent) et un pilote Vulkan.
 
 ```bash
-sudo apt install ./kiln_0.1.1_amd64.deb
+sudo apt install ./kiln_0.1.2_amd64.deb
 ```
 
 ```bash
-sudo dnf install ./kiln-0.1.1-1.x86_64.rpm
+sudo dnf install ./kiln-0.1.2-1.x86_64.rpm
 ```
 
 Pour les construire : `scripts/build-linux.sh` depuis le Mac (dans Docker), `scripts/package-linux.sh` sur une machine
@@ -831,7 +831,7 @@ les paquets Linux (`scripts/build-linux.sh`) et ceux de Windows (`target/windows
 - [ ] Sauvegarder la clé privée des mises à jour (dans le trousseau du Mac).
 - [ ] Installer depuis l'image sur un Mac vierge : outils d'Apple, Homebrew, rustup, Node et JDK n'ont jamais été
       installés par l'assistant (ils étaient déjà là), l'Instant Client d'Oracle jamais téléchargé.
-- [ ] Vérifier la mise à jour de bout en bout : installer la 0.1.0 puis passer à la 0.1.1 depuis l'application.
+- [ ] Vérifier la mise à jour de bout en bout : installer la 0.1.1 puis passer à la 0.1.2 depuis l'application.
 
 ### Windows et Linux
 

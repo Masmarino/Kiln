@@ -12,6 +12,7 @@ cargo build -p rsdev-app -p rsdev-cli "$@"
 app=target/Kiln.app/Contents
 mkdir -p "$app/MacOS" "$app/Resources"
 cp assets/Kiln.icns "$app/Resources/Kiln.icns"
+cp LICENSE-MIT LICENSE-APACHE assets/polices/OFL-IBMPlex.txt "$app/Resources/"
 # Remplacer plutôt qu'écraser : une application ouverte garde son ancien binaire.
 rm -f "$app/MacOS/rsdev" "$app/MacOS/rsdev-cli"
 cp "target/$profile/rsdev" "target/$profile/rsdev-cli" "$app/MacOS/"

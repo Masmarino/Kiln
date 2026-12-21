@@ -23,6 +23,8 @@ mkdir -p "$root/usr/lib/kiln" "$root/usr/bin" "$root/usr/share/applications" "$r
 install -m 755 "$target/release/rsdev" "$target/release/rsdev-cli" "$root/usr/lib/kiln/"
 ln -s ../lib/kiln/rsdev "$root/usr/bin/kiln"
 sed 's|__EXEC__|/usr/lib/kiln/rsdev|' packaging/linux/kiln.desktop > "$root/usr/share/applications/com.skolln.Kiln.desktop"
+# Les licences de Kiln et de la police du code.
+cp LICENSE-MIT LICENSE-APACHE assets/polices/OFL-IBMPlex.txt "$root/usr/lib/kiln/"
 cp assets/kiln-icone.svg "$root/usr/share/icons/hicolor/scalable/apps/com.skolln.Kiln.svg"
 
 deb=$work/deb
@@ -51,7 +53,7 @@ Name: kiln
 Version: $version
 Release: 1
 Summary: Kiln, l'IDE de SkollN
-License: GPL-3.0-only
+License: (MIT OR Apache-2.0) AND OFL-1.1
 Requires: vulkan-loader, libwayland-client, libxkbcommon, libxkbcommon-x11, libX11-xcb, fontconfig, freetype
 Recommends: mesa-vulkan-drivers, git, sqlite
 %description
