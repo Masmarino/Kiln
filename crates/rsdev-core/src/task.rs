@@ -75,6 +75,13 @@ pub fn detect(root: &Path) -> Vec<Task> {
     if let Ok(text) = fs::read_to_string(root.join("Makefile")) {
         tasks.extend(make_targets(&text).iter().map(|t| Task::new("make", &[t])));
     }
+    for task in crate::vscode::tasks(root) {
+        let same =
+            |t: &Task| (&t.program, &t.args, &t.dir) == (&task.program, &task.args, &task.dir);
+        if !tasks.iter().any(same) {
+            tasks.push(task);
+        }
+    }
     tasks
 }
 

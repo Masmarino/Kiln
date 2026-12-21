@@ -212,7 +212,7 @@ pub fn from_file(path: &Path, language: &str) -> Vec<Snippet> {
         .collect()
 }
 
-fn user_file() -> Option<PathBuf> {
+pub fn user_file() -> Option<PathBuf> {
     crate::state::default_path().map(|state| state.with_file_name("snippets.json"))
 }
 
@@ -228,8 +228,10 @@ pub fn available_with(language: &str, root: Option<&Path>, plugins: &[PathBuf]) 
     let mut all = builtin(language);
     let plugin_layers = plugins.iter().map(|file| from_file(file, language));
     let user = user_file().map(|file| from_file(&file, language));
+    // Ceux que le projet range pour VS Code, puis les siens pour Kiln.
+    let shared = root.map(|root| crate::vscode::project_snippets(root, language));
     let project = root.map(|root| from_file(&root.join(".kiln/snippets.json"), language));
-    for layer in plugin_layers.chain(user).chain(project) {
+    for layer in plugin_layers.chain(user).chain(shared).chain(project) {
         for snippet in layer {
             all.retain(|s| s.prefix != snippet.prefix);
             all.push(snippet);

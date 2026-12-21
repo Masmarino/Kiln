@@ -92,6 +92,15 @@ impl Workspace {
             }))
             .child(
                 h_flex().pt_4().child(
+                    Button::new("settings-import")
+                        .label("Reprendre de VS Code…")
+                        .ghost()
+                        .xsmall()
+                        .on_click(cx.listener(|this, _, window, cx| this.show_import(window, cx))),
+                ),
+            )
+            .child(
+                h_flex().child(
                     Button::new("settings-reset")
                         .label("Rétablir par défaut")
                         .ghost()
@@ -376,7 +385,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn apply_setting(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn apply_setting(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         match id {
             "theme" | "code_font" | "code_size" | "ui_size" => self.apply_theme(window, cx),
             "hints" => self.apply_hints(cx),
@@ -464,7 +473,11 @@ impl Workspace {
         cx.notify();
     }
 
-    fn save_settings(&mut self, change: impl FnOnce(&mut State), cx: &mut Context<Self>) {
+    pub(super) fn save_settings(
+        &mut self,
+        change: impl FnOnce(&mut State),
+        cx: &mut Context<Self>,
+    ) {
         change(&mut self.state);
         let Some(store) = &self.store else { return };
         // Relire d'abord : une autre fenêtre a pu écrire depuis.

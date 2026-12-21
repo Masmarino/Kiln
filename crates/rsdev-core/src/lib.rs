@@ -54,4 +54,5 @@ pub mod testing;
 pub mod toolchain;
 pub mod trust;
 pub mod update;
+pub mod vscode;
 pub mod workspace;

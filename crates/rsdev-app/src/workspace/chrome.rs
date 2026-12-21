@@ -217,6 +217,11 @@ pub(super) fn commands() -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
         entry("Panneau Exécution", "⌘J", TogglePanel),
         entry("Choisir la commande à lancer…", "⌃⌥R", ChooseTask),
         entry("Réglages…", "⌘,", ShowSettings),
+        entry(
+            "Reprendre de VS Code : réglages, raccourcis, extraits…",
+            "",
+            ImportVsCode,
+        ),
         entry("Conteneurs Docker", "", ShowDocker),
         entry("Pull requests et issues GitHub", "", ShowGithub),
         entry("Pods Kubernetes", "", ShowKube),
@@ -405,7 +410,10 @@ impl Workspace {
     pub(super) fn open_commands(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let commands: Vec<Command> = commands()
             .into_iter()
-            .map(|(name, keys, _)| Command { name, keys })
+            .map(|(name, keys, action)| Command {
+                name,
+                keys: super::importing::label(&self.state.shortcuts, &*action, keys),
+            })
             .collect();
         let root = self.root.clone().unwrap_or_default();
         self.show_palette(Palette::commands, (commands, root), window, cx);

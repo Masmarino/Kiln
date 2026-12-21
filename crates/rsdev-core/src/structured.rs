@@ -50,7 +50,7 @@ fn kind(path: &Path) -> Option<Kind> {
 
 /// Retire commentaires puis virgules finales en gardant chaque octet à sa place (remplacés par des espaces), pour que
 /// les positions d'erreur restent celles du texte d'origine.
-fn strip_jsonc(text: &str) -> String {
+pub(crate) fn strip_jsonc(text: &str) -> String {
     let mut out = text.as_bytes().to_vec();
     let blank = |out: &mut Vec<u8>, at: usize| {
         if out[at] != b'\n' {
