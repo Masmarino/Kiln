@@ -283,6 +283,22 @@ le plus proche du fichier (`cargo run`, `go run`, `gradle build`…) sont propos
   stash, étiquettes, bisect, arbres de travail…) sont dans des sous-menus ; les raccourcis s'affichent à côté.
   Sous Windows et Linux, le bouton ☰ de la barre de titre les déplie ; un clic dans la fenêtre les replie.
 
+### Reprendre de VS Code
+
+« Reprendre de VS Code… » (menu Kiln, Réglages ou « Chercher partout ») lit les réglages personnels de VS Code, VS Code
+Insiders, VSCodium, Cursor ou Windsurf, montre ce qui a été trouvé et n'importe que ce qui est coché. VS Code n'est pas modifié.
+
+- **Réglages** : ceux qui ont un équivalent (thème clair ou sombre, police et taille du code, indentation, retour à la ligne,
+  numéros, repères, repli, espaces, enregistrement automatique, formatage et corrections à l'enregistrement, ESLint, types
+  inférés). Les autres sont nommés sous « Non repris ».
+- **Raccourcis** : les 54 d'origine de VS Code, au choix, et ceux que vous avez changés. Ils passent avant ceux de Kiln. Ceux
+  dont la commande n'existe pas ici, ou qui dépendent d'une condition, sont nommés. « Revenir aux raccourcis de Kiln » remet
+  les siens ; ceux de VS Code disparaissent tout à fait au lancement suivant. Les bulles d'aide citent toujours ceux de Kiln.
+- **Extraits** : ajoutés aux vôtres, sans remplacer un préfixe déjà pris.
+- **Dans un projet**, rien à importer : `.vscode/tasks.json` et `.vscode/*.code-snippets` sont lus sur place. Une tâche qui en
+  appelle d'autres (`dependsOn`), demande une valeur (`${input:…}`) ou vient d'une extension n'est pas proposée.
+- Les configurations de lancement (`launch.json`) et les profils de VS Code ne sont pas lus.
+
 ### Confiance par projet
 
 Un dépôt qu'on n'a pas écrit peut faire exécuter du code : un linter dans `node_modules/.bin`, un `build.rs`, un greffon,
@@ -774,7 +790,7 @@ Les reproches qu'on fait aux IDE d'aujourd'hui, un par un, et où en est Kiln. �
 | **Confidentialité** | Aucune télémétrie. La seule requête que Kiln fait de lui-même est la recherche d'une mise à jour sur GitHub (désactivable, voir « Mises à jour »). L'audit de sécurité et l'historique Git restent en local ; le code ne quitte la machine que par l'assistant, sur demande. | fait |
 | **Extensions, supply chain** | Pas de marketplace : Git, bases de données, Docker, Kubernetes, HTTP, tests, débogueur et audit sont **dans l'application**. Un greffon ne fait que lancer des programmes (jamais un shell, jamais de code dans Kiln) et ceux d'un projet cloné **ne tournent qu'après accord**. | fait |
 | **Serveurs de langage inégaux** | Rust, Go, Python, Kotlin, Vue et Svelte essayés pour de vrai ; TypeScript, Angular et Java (`jdtls`, sans fichier de build) ouverts sur de vrais projets pour la mesure, sans que j'aie vérifié leurs complétions ni leurs diagnostics. Un projet qui fixe sa chaîne Rust sans `rust-analyzer` (`rust-toolchain.toml`) n'avait aucun serveur et aucun message : Kiln cherche maintenant le programme dans le dossier du projet. | partiel |
-| **Dépendance à un éditeur, licences** | MIT ou Apache-2.0 pour tout le code ; aucun abonnement. Mais le format des greffons est le nôtre, et rien n'importe encore les réglages, raccourcis, tâches ou configurations de lancement de VS Code. | partiel |
+| **Dépendance à un éditeur, licences** | MIT ou Apache-2.0 pour tout le code ; aucun abonnement. Les réglages, raccourcis et extraits de VS Code se reprennent, et ses tâches de projet sont lues. Mais le format des greffons est le nôtre, et ses configurations de lancement ne sont pas lues. | partiel |
 | **Interface surchargée** | Panneaux à la demande, barre latérale masquable, et un mode « concentration » (⇧⌘F12) qui ne laisse que le code. | fait |
 | **Développement distant** | SSH : terminal, dossier distant en miroir local. Pas de Dev Containers ni de WSL distant. | partiel |
 | **Réglages d'une machine à l'autre** | Un seul fichier d'état par machine, sans synchronisation. | pas fait |
@@ -913,7 +929,7 @@ les paquets Linux (`scripts/build-linux.sh`) et ceux de Windows (`target/windows
 
 - [ ] Essayer les limites des serveurs autres que `rust-analyzer` sur un très gros projet Java ou Angular, où elles pourraient compter.
 - [ ] Essayer « Économe sur batterie » sur un portable débranché.
-- [ ] Importer les réglages, raccourcis, tâches et configurations de lancement de VS Code.
+- [ ] Lire les configurations de lancement de VS Code (`launch.json`).
 - [ ] Dev Containers et WSL distant ; synchroniser les réglages d'une machine à l'autre.
 - [ ] Comparer Kiln à un autre éditeur sur la même machine et le même projet.
 

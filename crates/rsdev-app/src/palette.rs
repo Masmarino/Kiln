@@ -71,7 +71,7 @@ pub enum Mode {
 /// Une action proposée par « Chercher partout ».
 pub struct Command {
     pub name: &'static str,
-    pub keys: &'static str,
+    pub keys: SharedString,
 }
 
 pub enum PaletteEvent {
@@ -456,7 +456,7 @@ impl Palette {
                 path: PathBuf::new(),
                 at: None,
                 title: command.name.into(),
-                detail: crate::appearance::keys(command.keys),
+                detail: crate::appearance::keys(&command.keys),
             })
             .collect();
         this.rows = this.all.clone();

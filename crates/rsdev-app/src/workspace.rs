@@ -67,6 +67,7 @@ mod debugger;
 mod files;
 mod gitmore;
 mod gutter;
+mod importing;
 mod lines;
 mod local_history;
 mod merging;
@@ -236,6 +237,7 @@ actions!(
         ShowGithub,
         ShowKube,
         ShowAtelier,
+        ImportVsCode,
         SshTerminal,
         SshOpenFolder,
         RemoteTerminal,
@@ -292,6 +294,8 @@ actions!(
 const CONTEXT: &str = "RSDev";
 
 const MAC: bool = cfg!(target_os = "macos");
+
+pub use importing::bind_shortcuts;
 
 pub fn bind_keys(cx: &mut App) {
     // GPUI garde ces textes : ils sont écrits une fois, au démarrage.
@@ -414,6 +418,7 @@ fn menus() -> Vec<Menu> {
             a("Chercher une mise à jour…", CheckUpdate),
             a("Outils des langages…", ShowTools),
             a("Réglages…", ShowSettings),
+            a("Reprendre de VS Code…", ImportVsCode),
             MenuItem::separator(),
             MenuItem::os_submenu("Services", SystemMenuType::Services),
             MenuItem::separator(),
@@ -1952,6 +1957,9 @@ impl Workspace {
             .on_action(cx.listener(|this, _: &ShowGithub, _, cx| this.show_github(cx)))
             .on_action(cx.listener(|this, _: &ShowKube, _, cx| this.show_kube(cx)))
             .on_action(cx.listener(|this, _: &ShowAtelier, _, cx| this.show_atelier(cx)))
+            .on_action(
+                cx.listener(|this, _: &ImportVsCode, window, cx| this.show_import(window, cx)),
+            )
             .on_action(
                 cx.listener(|this, _: &SshTerminal, window, cx| this.ssh_terminal(window, cx)),
             )

@@ -12,6 +12,7 @@ mod docker_view;
 mod frame;
 mod github_view;
 mod grammars;
+mod import_view;
 mod kube_view;
 mod lsp;
 mod palette;
@@ -45,6 +46,10 @@ fn main() {
             appearance::init(true, cx);
             workspace::bind_keys(cx);
             terminal::bind_keys(cx);
+            if let Some(store) = rsdev_core::state::default_path() {
+                let state = rsdev_core::state::State::load(&store);
+                workspace::bind_shortcuts(&state.shortcuts, cx);
+            }
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();

@@ -671,6 +671,7 @@ pub fn copy(from: &State, to: &mut State) {
     to.server_effort.clone_from(&from.server_effort);
     to.eco_on_battery = from.eco_on_battery;
     to.server_limits.clone_from(&from.server_limits);
+    to.shortcuts.clone_from(&from.shortcuts);
     to.tab_size = from.tab_size;
     to.hard_tabs = from.hard_tabs;
     to.soft_wrap = from.soft_wrap;

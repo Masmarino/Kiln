@@ -76,6 +76,8 @@ pub struct State {
     pub font_family: Option<String>,
     /// La taille de l'interface, si elle a été changée.
     pub ui_font_size: Option<f32>,
+    /// Les raccourcis repris de VS Code : la combinaison (`cmd-shift-p`), et l'action de Kiln.
+    pub shortcuts: BTreeMap<String, String>,
     pub tab_size: usize,
     pub hard_tabs: bool,
     pub soft_wrap: bool,
@@ -127,6 +129,7 @@ impl Default for State {
             follow_system: false,
             font_family: None,
             ui_font_size: None,
+            shortcuts: BTreeMap::new(),
             tab_size: 4,
             hard_tabs: false,
             soft_wrap: false,

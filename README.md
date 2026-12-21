@@ -9,6 +9,8 @@ débogueur, bases de données, services, Docker, Kubernetes, GitHub et audit de 
 **L'atelier** confie une tâche à Claude Code dans une copie du projet, enfermée ; vous relisez ses changements bloc par bloc,
 et seul ce que vous reprenez arrive dans votre code. Sur macOS et Linux, pas encore sous Windows.
 
+Vous venez de VS Code ? Kiln reprend vos réglages, raccourcis et extraits, et lit les tâches de vos projets.
+
 | Système | État |
 | --- | --- |
 | macOS | utilisé au quotidien |

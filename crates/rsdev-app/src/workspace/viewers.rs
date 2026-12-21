@@ -10,6 +10,10 @@ pub(super) enum Viewer {
     Database(Entity<DatabaseView>, #[allow(dead_code)] Subscription),
     Image(PathBuf),
     Settings,
+    Import(
+        Entity<crate::import_view::ImportView>,
+        #[allow(dead_code)] Subscription,
+    ),
 }
 
 impl Workspace {
@@ -74,6 +78,7 @@ impl Workspace {
     pub(super) fn render_viewer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         Some(match self.viewer.as_ref()? {
             Viewer::Settings => self.render_settings(cx),
+            Viewer::Import(view, _) => view.clone().into_any_element(),
             Viewer::Database(view, _) => view.clone().into_any_element(),
             Viewer::Image(path) => {
                 v_flex()
