@@ -1,6 +1,9 @@
-//! Essai de l'atelier (étape 1) : confie une tâche à un agent ACP dans une copie du projet, et montre ce qu'il a changé.
+//! Essai de l'atelier : confie une tâche à un agent ACP dans une copie du projet, et montre ce qu'il a changé.
 //!
-//! `kiln-atelier <projet> <copie> <accord: oui|non|edits> <arrêt en s, 0 : jamais> <tâche> -- <programme> [arguments]`
+//! `kiln-atelier <projet> <dossier de la tâche> <accord: oui|non|edits> <arrêt en s, 0 : jamais> <tâche> -- <programme> [arguments]`
+//!
+//! `KILN_ATELIER_LIRE` : les dossiers du programme, séparés comme le `PATH`. `KILN_ATELIER_ENV` : les noms des variables à lui
+//! transmettre, séparés par des virgules.
 
 use std::{io::Write as _, path::PathBuf, time::Duration};
 
@@ -26,7 +29,13 @@ fn start() -> Result<(), String> {
     let agent = Agent {
         program: program.into(),
         args: rest.to_vec(),
-        ..Agent::default()
+        env: std::env::var("KILN_ATELIER_ENV")
+            .unwrap_or_default()
+            .split(',')
+            .filter_map(|name| Some((name.to_owned(), std::env::var(name).ok()?)))
+            .collect(),
+        read: std::env::split_paths(&std::env::var_os("KILN_ATELIER_LIRE").unwrap_or_default())
+            .collect(),
     };
     let begun = std::time::Instant::now();
     let end = tokio::runtime::Builder::new_current_thread()

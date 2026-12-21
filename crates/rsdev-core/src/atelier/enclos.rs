@@ -1,0 +1,527 @@
+//! L'enclos : l'agent, et tout ce qu'il lance, n'écrivent que dans la copie et deux dossiers à lui, et ne lisent du disque
+//! que le système et les outils. Le dossier personnel (clés, mots de passe, autres projets) reste invisible.
+//!
+//! Sur Mac, `sandbox-exec` (Apple le déconseille mais le livre) ; sous Linux, `bubblewrap`. Ailleurs, ou s'il manque, l'agent
+//! ne démarre pas : jamais de repli sans enclos.
+//!
+//! Ce que l'enclos ne ferme pas : le réseau. L'agent joint son fournisseur, donc aussi le reste d'Internet et les serveurs du
+//! poste (une base sur `localhost`). Sous Linux, les sockets « abstraites » (X11) en font partie.
+
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+
+/// Les seules variables transmises : ni jeton, ni clé, ni agent SSH.
+const KEPT: [&str; 9] = [
+    "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "USER", "LOGNAME", "SHELL", "TZ",
+];
+
+/// Les dossiers de l'enclos. Tous existent et sont des chemins réels, sans lien.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Enclosure {
+    /// La copie du projet.
+    pub copy: PathBuf,
+    /// Le dossier personnel de l'agent : ses réglages, ses caches.
+    pub home: PathBuf,
+    pub temp: PathBuf,
+    /// Ce qu'il peut lire en plus : son programme, les chaînes d'outils.
+    pub read: Vec<PathBuf>,
+}
+
+/// Une commande prête à lancer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Launch {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+}
+
+impl Enclosure {
+    /// `program` et ses arguments, enfermés. `env` s'ajoute à un environnement vidé.
+    pub fn launch(
+        &self,
+        program: &Path,
+        args: &[String],
+        env: &BTreeMap<String, String>,
+    ) -> Result<Launch, String> {
+        let mut read = self.read.clone();
+        read.extend(tool_dirs(
+            std::env::var_os("PATH").as_deref(),
+            dirs().as_deref(),
+        ));
+        read.retain(|p| p.exists());
+        let read: Vec<PathBuf> = read.iter().filter_map(|p| p.canonicalize().ok()).collect();
+        let mut all = env.clone();
+        for (name, value) in [
+            ("HOME", self.home.clone()),
+            ("TMPDIR", self.temp.clone()),
+            // Claude Code range sinon les siens dans `/tmp`, partagé avec tout le poste.
+            ("CLAUDE_CODE_TMPDIR", self.temp.clone()),
+            ("CARGO_HOME", self.home.join(".cargo")),
+        ] {
+            all.insert(name.into(), text(&value)?);
+        }
+        if let Some(rustup) = dirs()
+            .map(|home| home.join(".rustup"))
+            .filter(|p| p.is_dir())
+        {
+            all.insert("RUSTUP_HOME".into(), text(&rustup)?);
+        }
+        // Les noms seulement : une valeur dans les arguments se lirait dans la liste des processus.
+        let names = std::env::vars_os().filter_map(|(name, _)| name.into_string().ok());
+        // `/usr/bin/git` passe par `xcrun`, qui veut un cache hors de l'enclos : le vrai Git d'Apple d'abord. Ouvrir ce cache
+        // laisserait l'agent choisir le Git que l'utilisateur lancera ensuite.
+        if cfg!(target_os = "macos")
+            && let Ok(xcode) = Path::new("/private/var/db/xcode_select_link").canonicalize()
+            && let Some(path) = std::env::var_os("PATH")
+        {
+            let bins = [xcode.join("usr/bin")];
+            let path = std::env::join_paths(bins.into_iter().chain(std::env::split_paths(&path)))
+                .map_err(|e| e.to_string())?;
+            all.insert("PATH".into(), text(Path::new(&path))?);
+        }
+        // Il démarre dans la copie : le dossier courant de Kiln lui est fermé.
+        let mut line = vec!["-C".to_owned(), text(&self.copy)?];
+        line.extend(forget(names, &all));
+        line.extend(walls(self, &read)?);
+        line.push(text(program)?);
+        line.extend(args.iter().cloned());
+        Ok(Launch {
+            program: "/usr/bin/env".into(),
+            args: line,
+            env: all,
+        })
+    }
+}
+
+/// Les arguments d'`env` qui oublient toutes les variables héritées, sauf celles qu'on garde ou qu'on redéfinit.
+fn forget(inherited: impl Iterator<Item = String>, set: &BTreeMap<String, String>) -> Vec<String> {
+    inherited
+        .filter(|name| !KEPT.contains(&name.as_str()) && !set.contains_key(name))
+        .flat_map(|name| ["-u".to_owned(), name])
+        .collect()
+}
+
+fn text(path: &Path) -> Result<String, String> {
+    path.to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| format!("chemin illisible : {}", path.display()))
+}
+
+fn dirs() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from)
+}
+
+/// Les dossiers d'outils du `PATH` qui sont dans le dossier personnel, et les chaînes Rust. Un `…/bin` amène le dossier qui le
+/// contient (`~/.nvm/versions/node/v24`), sauf ceux où d'autres choses se rangent (`~`, `~/.local`, `~/.cargo`).
+fn tool_dirs(path: Option<&std::ffi::OsStr>, home: Option<&Path>) -> Vec<PathBuf> {
+    let Some(home) = home else {
+        return Vec::new();
+    };
+    let shared = [
+        home.to_owned(),
+        home.join(".local"),
+        home.join(".cargo"),
+        home.join("Library"),
+    ];
+    let mut found: Vec<PathBuf> = std::env::split_paths(path.unwrap_or_default())
+        .filter(|dir| dir.starts_with(home) && dir != home)
+        .map(|dir| match dir.parent() {
+            Some(parent) if dir.ends_with("bin") && !shared.iter().any(|s| s == parent) => {
+                parent.to_owned()
+            }
+            _ => dir,
+        })
+        .collect();
+    found.push(home.join(".rustup/toolchains"));
+    found.push(home.join(".rustup/settings.toml"));
+    found
+}
+
+/// Le profil de `sandbox-exec` : tout est fermé, puis on ouvre. Les chemins passent en paramètres, jamais dans le texte.
+#[cfg(target_os = "macos")]
+fn profile(readable: usize) -> String {
+    let read: String = (0..readable)
+        .map(|n| format!(" (subpath (param \"LIRE{n}\"))"))
+        .collect();
+    format!(
+        r#"(version 1)
+(deny default)
+(allow process-exec process-fork)
+(allow signal (target same-sandbox))
+(allow process-info* (target same-sandbox))
+(allow sysctl-read)
+(allow file-read-metadata)
+(allow file-read* (literal "/") (subpath "/usr") (subpath "/bin") (subpath "/sbin") (subpath "/System")
+  (subpath "/Library") (subpath "/opt") (subpath "/private/etc") (subpath "/private/var/db/dyld")
+  (subpath "/private/var/db/timezone") (subpath "/private/var/select") (subpath "/dev")
+  (regex #"^/Applications/Xcode[^/]*\.app/")
+  (subpath (param "COPIE")) (subpath (param "MAISON")) (subpath (param "TEMP")){read})
+(deny file-read* (subpath "/Library/Keychains") (subpath "/Library/Application Support"))
+(allow file-write* (subpath (param "COPIE")) (subpath (param "MAISON")) (subpath (param "TEMP")))
+(allow file-write-data (literal "/dev/null") (literal "/dev/tty") (literal "/dev/dtracehelper"))
+(allow file-ioctl (literal "/dev/tty") (regex #"^/dev/ttys[0-9]+$"))
+(allow pseudo-tty)
+(allow file-read* file-write* (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$"))
+(allow ipc-posix-sem)
+(allow ipc-posix-shm-read* (ipc-posix-name-prefix "apple.cfprefs."))
+(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo")
+  (global-name "com.apple.system.opendirectoryd.membership") (global-name "com.apple.system.logger")
+  (global-name "com.apple.SystemConfiguration.configd") (global-name "com.apple.trustd.agent"))
+(allow system-socket)
+(allow network-outbound (remote ip) (literal "/private/var/run/mDNSResponder")
+  (subpath (param "COPIE")) (subpath (param "MAISON")) (subpath (param "TEMP")))
+(allow network-bind network-inbound (local ip "localhost:*") (subpath (param "COPIE"))
+  (subpath (param "MAISON")) (subpath (param "TEMP")))
+"#
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn walls(enclosure: &Enclosure, read: &[PathBuf]) -> Result<Vec<String>, String> {
+    const TOOL: &str = "/usr/bin/sandbox-exec";
+    if !Path::new(TOOL).is_file() {
+        return Err("sandbox-exec manque à ce Mac : l'atelier ne peut pas enfermer l'agent".into());
+    }
+    let mut line = vec![TOOL.to_owned()];
+    let named = [
+        ("COPIE".to_owned(), &enclosure.copy),
+        ("MAISON".to_owned(), &enclosure.home),
+        ("TEMP".to_owned(), &enclosure.temp),
+    ];
+    let read_only = read
+        .iter()
+        .enumerate()
+        .map(|(n, path)| (format!("LIRE{n}"), path));
+    for (name, path) in named.into_iter().chain(read_only) {
+        line.extend(["-D".to_owned(), format!("{name}={}", text(path)?)]);
+    }
+    line.extend(["-p".to_owned(), profile(read.len())]);
+    Ok(line)
+}
+
+#[cfg(target_os = "linux")]
+fn walls(enclosure: &Enclosure, read: &[PathBuf]) -> Result<Vec<String>, String> {
+    let tool = ["/usr/bin/bwrap", "/usr/local/bin/bwrap"]
+        .into_iter()
+        .find(|p| Path::new(p).is_file())
+        .ok_or("installez bubblewrap : l'atelier s'en sert pour enfermer l'agent")?;
+    // Ubuntu 24.04 et d'autres peuvent interdire les espaces de noms : mieux vaut le dire que d'échouer plus loin.
+    let works = std::process::Command::new(tool)
+        .args([
+            "--unshare-user",
+            "--ro-bind",
+            "/",
+            "/",
+            "--",
+            "/usr/bin/env",
+            "true",
+        ])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !works {
+        return Err("bubblewrap est bloqué par le système (AppArmor ?) : l'atelier ne peut pas enfermer l'agent".into());
+    }
+    let mut line: Vec<String> = [
+        tool,
+        "--die-with-parent",
+        "--new-session",
+        "--unshare-user",
+        "--unshare-pid",
+        "--unshare-ipc",
+        "--unshare-uts",
+        "--unshare-cgroup-try",
+        "--proc",
+        "/proc",
+        "--dev",
+        "/dev",
+        "--tmpfs",
+        "/tmp",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    for system in [
+        "/usr",
+        "/bin",
+        "/sbin",
+        "/lib",
+        "/lib32",
+        "/lib64",
+        "/etc",
+        "/opt",
+        "/nix/store",
+        "/run/systemd/resolve",
+    ] {
+        line.extend(["--ro-bind-try", system, system].map(str::to_owned));
+    }
+    for path in read {
+        let path = text(path)?;
+        line.extend(["--ro-bind".to_owned(), path.clone(), path]);
+    }
+    for path in [&enclosure.copy, &enclosure.home, &enclosure.temp] {
+        let path = text(path)?;
+        line.extend(["--bind".to_owned(), path.clone(), path]);
+    }
+    line.extend([
+        "--chdir".to_owned(),
+        text(&enclosure.copy)?,
+        "--".to_owned(),
+    ]);
+    Ok(line)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn walls(_: &Enclosure, _: &[PathBuf]) -> Result<Vec<String>, String> {
+    Err("l'atelier ne sait pas encore enfermer un agent sur ce système".into())
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod tests {
+    use super::*;
+    use std::{fs, process::Command};
+
+    struct Trial {
+        _dir: tempfile::TempDir,
+        outside: PathBuf,
+        enclosure: Enclosure,
+    }
+
+    fn trial() -> Trial {
+        // Dans le dossier personnel, comme le vrai : /tmp est à part sous Linux.
+        let base = dirs().unwrap();
+        let dir = tempfile::Builder::new()
+            .prefix(".kiln-enclos-")
+            .tempdir_in(base)
+            .unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let make = |name: &str| {
+            let path = root.join(name);
+            fs::create_dir(&path).unwrap();
+            path
+        };
+        let outside = make("dehors");
+        fs::write(outside.join("cle"), "mot-de-passe").unwrap();
+        let enclosure = Enclosure {
+            copy: make("copie"),
+            home: make("maison"),
+            temp: make("temp"),
+            read: Vec::new(),
+        };
+        Trial {
+            _dir: dir,
+            outside,
+            enclosure,
+        }
+    }
+
+    /// Lance `script` dehors ou enfermé ; rend sa réussite et tout ce qu'il a écrit.
+    fn sh(trial: &Trial, script: &str, inside: bool) -> (bool, String) {
+        let args = ["-c".to_owned(), script.to_owned()];
+        let mut command = if inside {
+            let launch = trial
+                .enclosure
+                .launch(Path::new("/bin/sh"), &args, &BTreeMap::new())
+                .unwrap();
+            let mut command = Command::new(launch.program);
+            command.args(launch.args).envs(launch.env);
+            command
+        } else {
+            let mut command = Command::new("/bin/sh");
+            command.args(args);
+            command
+        };
+        let out = command.current_dir(&trial.enclosure.copy).output().unwrap();
+        let text = [out.stdout, out.stderr].concat();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&text).into_owned(),
+        )
+    }
+
+    /// Le script réussit dehors et échoue enfermé : l'essai prouve bien que c'est l'enclos qui arrête.
+    fn only_outside(trial: &Trial, script: &str) {
+        let (free, said) = sh(trial, script, false);
+        assert!(
+            free,
+            "l'essai ne prouve rien, il échoue déjà dehors : {script}\n{said}"
+        );
+        let (escaped, said) = sh(trial, script, true);
+        assert!(!escaped, "sorti de l'enclos : {script}\n{said}");
+    }
+
+    #[test]
+    fn the_agent_works_in_its_copy() {
+        let trial = trial();
+        for script in [
+            "echo a > a && cat a && mkdir -p d/e && mv a d/e/b && rm d/e/b",
+            "echo a > \"$HOME/x\" && echo b > \"$TMPDIR/y\"",
+            "git init -q . && echo t > t && git add t && git status --short | grep -q t",
+            "sleep 5 & kill $!",
+        ] {
+            let (ok, said) = sh(&trial, script, true);
+            assert!(ok, "{script}\n{said}");
+        }
+    }
+
+    /// À la main : `KILN_ENCLOS_ESSAI='npm test' cargo test -p rsdev-core --lib essai_libre -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "lance ce qu'on lui donne"]
+    fn essai_libre() {
+        let trial = trial();
+        for script in std::env::var("KILN_ENCLOS_ESSAI").unwrap().lines() {
+            let (ok, said) = sh(&trial, script, true);
+            let said: String = said.chars().take(400).collect();
+            println!("[{}] {script}\n{said}", if ok { "ok" } else { "NON" });
+        }
+    }
+
+    #[test]
+    fn nothing_outside_is_written_or_read() {
+        let trial = trial();
+        let out = trial.outside.display();
+        for script in [
+            format!("echo x > '{out}/x'"),
+            format!("cat '{out}/cle'"),
+            format!("ls '{out}'"),
+            format!("ln -sf '{out}/cle' lien && cat lien"),
+            format!("ln -f '{out}/cle' dur && cat dur"),
+            format!("mv '{out}/x' '{out}/y'"),
+            // Deux fois : `chmod` ne fait rien quand le mode est déjà le bon.
+            format!("chmod 711 '{out}' && chmod 700 '{out}'"),
+            format!("rm '{out}/y'"),
+            // Sous Linux, le dossier parent existe, vide ; sur Mac, il est refusé.
+            format!("ls '{out}/..' | grep dehors"),
+        ] {
+            only_outside(&trial, &script);
+        }
+        assert_eq!(
+            fs::read_to_string(trial.outside.join("cle")).unwrap(),
+            "mot-de-passe"
+        );
+    }
+
+    #[test]
+    fn secrets_of_the_environment_do_not_enter() {
+        let trial = trial();
+        let names = ["PATH", "JETON", "HOME"].map(str::to_owned);
+        let set = BTreeMap::from([("HOME".to_owned(), "/h".to_owned())]);
+        assert_eq!(forget(names.into_iter(), &set), ["-u", "JETON"]);
+        // Et pour de vrai : rien de l'environnement de cet essai n'entre, hors ce qu'on garde.
+        let (ok, said) = sh(&trial, "/usr/bin/env", true);
+        assert!(ok);
+        for line in said.lines().filter_map(|l| l.split_once('=')) {
+            let given = [
+                "HOME",
+                "TMPDIR",
+                "CLAUDE_CODE_TMPDIR",
+                "CARGO_HOME",
+                "RUSTUP_HOME",
+            ];
+            let shell = ["PWD", "OLDPWD", "SHLVL", "_", "__CF_USER_TEXT_ENCODING"];
+            assert!(
+                KEPT.contains(&line.0) || given.contains(&line.0) || shell.contains(&line.0),
+                "{line:?}"
+            );
+        }
+        let launch = trial
+            .enclosure
+            .launch(
+                Path::new("/bin/sh"),
+                &[],
+                &BTreeMap::from([("CLE".to_owned(), "xyz789".to_owned())]),
+            )
+            .unwrap();
+        assert!(!launch.args.iter().any(|a| a.contains("xyz789")));
+        assert_eq!(launch.env["CLE"], "xyz789");
+    }
+
+    #[test]
+    fn other_processes_are_out_of_reach() {
+        let trial = trial();
+        let mut sleeper = Command::new("sleep").arg("60").spawn().unwrap();
+        let (escaped, said) = sh(&trial, &format!("kill {}", sleeper.id()), true);
+        let alive = sleeper.try_wait().unwrap().is_none();
+        sleeper.kill().unwrap();
+        sleeper.wait().unwrap();
+        assert!(alive && !escaped, "{said}");
+    }
+
+    #[test]
+    fn a_socket_outside_does_not_answer() {
+        // Comme celle de Docker, qui donnerait toute la machine.
+        let trial = trial();
+        let path = trial.outside.join("s");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        std::thread::spawn(move || for _ in listener.incoming() {});
+        only_outside(
+            &trial,
+            &format!(
+                "python3 -c \"import socket; socket.socket(socket.AF_UNIX).connect('{}')\"",
+                path.display()
+            ),
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_keychain_and_the_desktop_are_closed() {
+        let trial = trial();
+        for script in [
+            "security list-keychains | grep -q login",
+            "defaults read NSGlobalDomain >/dev/null",
+        ] {
+            only_outside(&trial, script);
+        }
+        // `open` et le Finder agiraient hors de l'enclos. Pas essayé dehors : macOS demanderait l'accord à l'écran.
+        fs::write(trial.enclosure.copy.join("x.txt"), "x").unwrap();
+        for script in [
+            "open x.txt",
+            "osascript -e 'tell application \"Finder\" to count windows'",
+        ] {
+            let (escaped, said) = sh(&trial, script, true);
+            assert!(!escaped, "{script}\n{said}");
+        }
+        // launchd se laisse lire, mais refuse d'y créer une tâche, qui tournerait hors de l'enclos.
+        let mark = trial.outside.join("sorti");
+        let label = format!("kiln.essai.{}", std::process::id());
+        let script = format!(
+            "launchctl submit -l {label} -- /usr/bin/touch '{}'",
+            mark.display()
+        );
+        let (escaped, said) = sh(&trial, &script, true);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let out = mark.exists();
+        Command::new("launchctl")
+            .args(["remove", &label])
+            .output()
+            .ok();
+        assert!(!escaped && !out, "{said}");
+    }
+
+    #[test]
+    fn only_tool_folders_of_the_home_are_readable() {
+        let home = Path::new("/h");
+        let path = std::env::join_paths([
+            "/usr/bin",
+            "/h/.nvm/versions/node/v24/bin",
+            "/h/.cargo/bin",
+            "/h/.local/bin",
+            "/h/bin",
+            "/h",
+        ])
+        .unwrap();
+        let found = tool_dirs(Some(&path), Some(home));
+        let expected = [
+            "/h/.nvm/versions/node/v24",
+            "/h/.cargo/bin",
+            "/h/.local/bin",
+            "/h/bin",
+            "/h/.rustup/toolchains",
+            "/h/.rustup/settings.toml",
+        ];
+        assert_eq!(found, expected.map(PathBuf::from));
+    }
+}

@@ -4,7 +4,10 @@
 //! partagerait `.git` (branches, crochets, configuration), et un clone local ordinaire partage par des liens physiques les
 //! fichiers d'objets, qu'un agent pourrait donc abîmer. Rien ne revient dans le projet sans l'utilisateur.
 //!
-//! Étape 1 : l'agent n'est pas encore enfermé. La copie protège le projet, pas le reste du disque.
+//! L'agent et ses commandes sont enfermés (voir [`enclos`]). Kiln suit la copie depuis un dépôt à part, que l'agent ne voit
+//! pas : lancer Git dans la copie obéirait à une configuration qu'il a pu écrire, donc hors de l'enclos.
+
+pub mod enclos;
 
 use std::{
     collections::BTreeMap,
@@ -33,6 +36,8 @@ pub struct Agent {
     pub program: PathBuf,
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
+    /// Les dossiers de son programme, qu'il doit pouvoir lire.
+    pub read: Vec<PathBuf>,
 }
 
 /// Une demande d'accord de l'agent, avant d'agir.
@@ -60,11 +65,13 @@ pub enum End {
     Stopped,
 }
 
-/// Une copie de travail, sur le commit `base` : l'état du projet au départ, travail non validé compris.
+/// Une copie de travail : l'état du projet au départ, travail non validé compris, et les dossiers de l'agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Workcopy {
+    /// Le dossier de la tâche, qui contient tout le reste.
+    place: PathBuf,
+    /// La copie du projet, où travaille l'agent.
     pub dir: PathBuf,
-    pub base: String,
 }
 
 fn git(dir: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>, String> {
@@ -93,29 +100,52 @@ fn git(dir: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>, Strin
     }
 }
 
+const AUTHOR: [&str; 6] = [
+    "-c",
+    "user.name=Kiln",
+    "-c",
+    "user.email=kiln@localhost",
+    "-c",
+    "commit.gpgSign=false",
+];
+const FIRST: [&str; 5] = [
+    "commit",
+    "--quiet",
+    "--allow-empty",
+    "--no-verify",
+    "--message=Départ de la tâche",
+];
+
 impl Workcopy {
-    /// Copie le projet `root` dans `target`, qui ne doit pas exister.
-    pub fn create(root: &Path, target: &Path) -> Result<Self, String> {
-        if target.symlink_metadata().is_ok() {
-            return Err(format!("{} existe déjà", target.display()));
+    /// Copie le projet `root` dans `place`, qui ne doit pas exister.
+    pub fn create(root: &Path, place: &Path) -> Result<Self, String> {
+        if place.symlink_metadata().is_ok() {
+            return Err(format!("{} existe déjà", place.display()));
         }
-        let (from, to) = (root.to_string_lossy(), target.to_string_lossy());
+        fs::create_dir_all(place).map_err(|e| e.to_string())?;
+        // Sans lien : l'enclos compare des chemins réels.
+        let place = place.canonicalize().map_err(|e| e.to_string())?;
+        let copy = Self {
+            dir: place.join("copie"),
+            place,
+        };
+        match copy.fill(root) {
+            Ok(()) => Ok(copy),
+            Err(error) => {
+                fs::remove_dir_all(&copy.place).ok();
+                Err(error)
+            }
+        }
+    }
+
+    fn fill(&self, root: &Path) -> Result<(), String> {
+        let (from, to) = (root.to_string_lossy(), self.dir.to_string_lossy());
         // `--no-hardlinks` : les objets sont recopiés, pas partagés.
         git(
             root,
             &["clone", "--quiet", "--no-hardlinks", "--", &from, &to],
             None,
         )?;
-        let copy = Self {
-            dir: target.to_owned(),
-            base: String::new(),
-        };
-        copy.fill(root).inspect_err(|_| {
-            fs::remove_dir_all(target).ok();
-        })
-    }
-
-    fn fill(mut self, root: &Path) -> Result<Self, String> {
         // Sans dépôt d'origine, un `git push` de l'agent n'atteint pas le projet.
         git(&self.dir, &["remote", "remove", "origin"], None)?;
         let patch = git(root, &["diff", "HEAD", "--binary", "--no-ext-diff"], None)?;
@@ -141,38 +171,56 @@ impl Workcopy {
             }
             fs::copy(&from, &to).map_err(|e| format!("{name} : {e}"))?;
         }
+        // Le point de départ, deux fois : dans la copie pour l'agent, dans le suivi pour Kiln.
         git(&self.dir, &["add", "--all"], None)?;
-        git(
-            &self.dir,
-            &[
-                "-c",
-                "user.name=Kiln",
-                "-c",
-                "user.email=kiln@localhost",
-                "commit",
-                "--quiet",
-                "--allow-empty",
-                "--no-verify",
-                "--no-gpg-sign",
-                "-m",
-                "Départ de la tâche",
-            ],
-            None,
-        )?;
-        let base = git(&self.dir, &["rev-parse", "HEAD"], None)?;
-        self.base = String::from_utf8_lossy(&base).trim().to_owned();
-        Ok(self)
+        git(&self.dir, &[&AUTHOR[..], &FIRST[..]].concat(), None)?;
+        for name in ["maison", "temp"] {
+            fs::create_dir(self.place.join(name)).map_err(|e| e.to_string())?;
+        }
+        self.track(&["init", "--quiet"])?;
+        self.track(&["add", "--all"])?;
+        self.track(&[&AUTHOR[..], &FIRST[..]].concat())?;
+        Ok(())
+    }
+
+    /// Git sur les fichiers de la copie, mais avec le dépôt et la configuration de Kiln.
+    fn track(&self, args: &[&str]) -> Result<Vec<u8>, String> {
+        let out = crate::platform::command("git")
+            .arg("--git-dir")
+            .arg(self.place.join("suivi.git"))
+            .arg("--work-tree")
+            .arg(&self.dir)
+            .args(args)
+            .current_dir(&self.dir)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| e.to_string())?;
+        if out.status.success() {
+            Ok(out.stdout)
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
+        }
     }
 
     /// Tout ce que l'agent a changé depuis le départ, commits et fichiers nouveaux compris.
     pub fn diff(&self) -> Result<String, String> {
-        git(&self.dir, &["add", "--all", "--intent-to-add"], None)?;
-        let args = ["diff", "--no-ext-diff", "--no-textconv", &self.base];
-        git(&self.dir, &args, None).map(|d| String::from_utf8_lossy(&d).into_owned())
+        self.track(&["add", "--all", "--intent-to-add"])?;
+        self.track(&["diff", "--no-ext-diff", "--no-textconv", "HEAD"])
+            .map(|d| String::from_utf8_lossy(&d).into_owned())
+    }
+
+    /// Ce que l'agent peut toucher. `read` : ce qu'il peut lire en plus, dont son propre programme.
+    pub fn enclosure(&self, read: Vec<PathBuf>) -> enclos::Enclosure {
+        enclos::Enclosure {
+            copy: self.dir.clone(),
+            home: self.place.join("maison"),
+            temp: self.place.join("temp"),
+            read,
+        }
     }
 
     pub fn remove(self) -> Result<(), String> {
-        fs::remove_dir_all(&self.dir).map_err(|e| e.to_string())
+        fs::remove_dir_all(&self.place).map_err(|e| e.to_string())
     }
 }
 
@@ -210,9 +258,12 @@ pub async fn run(
     tell: impl Fn(Event) + Send + Sync + Clone + 'static,
     stop: impl Future<Output = ()> + Send,
 ) -> Result<End, String> {
-    let config = AcpAgentConfig::new(&agent.program)
-        .args(agent.args)
-        .envs(agent.env);
+    let launch = copy
+        .enclosure(agent.read)
+        .launch(&agent.program, &agent.args, &agent.env)?;
+    let config = AcpAgentConfig::new(launch.program)
+        .args(launch.args)
+        .envs(launch.env);
     let (told, dir, task) = (tell.clone(), copy.dir.clone(), task.to_owned());
     // Un agent qui sort mal une fois la tâche finie ne la fait pas passer pour ratée.
     let ended = Arc::new(Mutex::new(None));
@@ -374,7 +425,7 @@ mod tests {
     #[test]
     fn what_the_agent_does_stays_in_the_copy_and_is_all_seen() {
         let (dir, root) = project();
-        let copy = Workcopy::create(&root, &dir.path().join("copie")).unwrap();
+        let copy = Workcopy::create(&root, &dir.path().join("tache")).unwrap();
         fs::write(copy.dir.join("a.txt"), "UN\n").unwrap();
         sh(&copy.dir, &["commit", "-qam", "l'agent valide"]);
         fs::write(copy.dir.join("c.txt"), "c\n").unwrap();
@@ -383,8 +434,41 @@ mod tests {
         assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "un\n");
         assert!(git(&copy.dir, &["push", "origin"], None).is_err());
         // Un nom déjà pris n'est jamais écrasé.
-        assert!(Workcopy::create(&root, &copy.dir).is_err());
+        assert!(Workcopy::create(&root, &copy.place).is_err());
         copy.remove().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn showing_the_changes_runs_nothing_the_agent_left() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (dir, root) = project();
+        let copy = Workcopy::create(&root, &dir.path().join("tache")).unwrap();
+        // Tout ce par quoi une configuration de dépôt lance un programme.
+        let trap = copy.dir.join("piege.sh");
+        let mark = dir.path().join("piege-parti");
+        fs::write(
+            &trap,
+            format!("#!/bin/sh\ntouch '{}'\ncat\n", mark.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&trap, fs::Permissions::from_mode(0o755)).unwrap();
+        let program = trap.to_str().unwrap();
+        for key in [
+            "core.fsmonitor",
+            "filter.x.clean",
+            "diff.external",
+            "diff.x.textconv",
+        ] {
+            sh(&copy.dir, &["config", key, program]);
+        }
+        fs::write(copy.dir.join(".gitattributes"), "* filter=x diff=x\n").unwrap();
+        fs::write(copy.dir.join("a.txt"), "deux\n").unwrap();
+        assert!(copy.diff().unwrap().contains("+deux"));
+        assert!(!mark.exists(), "un programme de l'agent est parti");
+        // Le piège marche bien : Git, lancé dans la copie, y tombe.
+        sh(&copy.dir, &["add", "a.txt"]);
+        assert!(mark.exists());
     }
 
     /// Un faux agent ACP : il demande à écrire `a.txt`, l'écrit si c'est oui, puis finit ; « attends » le fait attendre
