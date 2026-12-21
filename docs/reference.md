@@ -279,6 +279,7 @@ le plus proche du fichier (`cargo run`, `go run`, `gradle build`…) sont propos
 - **Arbre** : le fichier ouvert y est surligné, et la cible de l'en-tête déplie les dossiers jusqu'à lui.
 - **Menus** : Kiln, Fichier, Édition, Affichage, Naviguer, Code, Git, Sécurité, Exécuter. Les actions rares (rebase,
   stash, étiquettes, bisect, arbres de travail…) sont dans des sous-menus ; les raccourcis s'affichent à côté.
+  Sous Windows et Linux, le bouton ☰ de la barre de titre les déplie ; un clic dans la fenêtre les replie.
 
 ### Confiance par projet
 

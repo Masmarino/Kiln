@@ -9,6 +9,15 @@ use super::*;
 use crate::appearance::{file_badge, icon};
 use crate::widgets::{chassis, gap_handle, island, keycap, stripe_button};
 
+/// Le gestionnaire de fichiers porte un autre nom selon le système.
+const REVEAL: &str = if cfg!(target_os = "macos") {
+    "Afficher dans le Finder"
+} else if cfg!(windows) {
+    "Afficher dans l'Explorateur"
+} else {
+    "Afficher dans le gestionnaire de fichiers"
+};
+
 fn tool(id: &'static str, glyph: &str, tip: &'static str) -> Button {
     Button::new(id)
         .icon(icon(glyph))
@@ -147,13 +156,30 @@ impl Workspace {
                         // moins l'écart, pour que la recherche soit au milieu de la fenêtre, pas de la zone.
                         .when(cfg!(target_os = "windows"), |d| d.pr(px(3. * 35. - 8.)))
                         .gap_2()
+                        // Neuf menus prennent toute la gauche : ils se déplient à la demande, et le projet et la branche
+                        // restent lisibles le reste du temps.
+                        .children(self.menu_bar.is_some().then(|| {
+                            div().pl_2().occlude().child(
+                                tool(
+                                    "menus",
+                                    if self.menus_shown { "x" } else { "menu" },
+                                    "Menus",
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.menus_shown = !this.menus_shown;
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                        }))
                         .children(
                             self.menu_bar
                                 .clone()
+                                .filter(|_| self.menus_shown)
                                 .map(|menu| div().occlude().child(menu)),
                         )
-                        .child(project)
-                        .children(branch),
+                        .when(!self.menus_shown, |d| d.child(project).children(branch)),
                 )
                 .child(search)
                 .child(h_flex().flex_1().justify_end().child(right)),
@@ -188,6 +214,8 @@ impl Workspace {
             )
             .child(
                 div()
+                    .max_w(px(220.))
+                    .truncate()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(name),
@@ -663,7 +691,7 @@ impl Workspace {
                             .menu("Renommer…", Box::new(TreeRename))
                             .separator()
                             .menu("Copier le chemin", Box::new(TreeCopyPath))
-                            .menu("Afficher dans le Finder", Box::new(TreeReveal))
+                            .menu(REVEAL, Box::new(TreeReveal))
                             .menu("Ignorer avec Git", Box::new(TreeIgnore))
                             .separator()
                             .menu("Mettre à la corbeille…", Box::new(TreeDelete))
@@ -772,7 +800,7 @@ impl Workspace {
                     .menu("Rouvrir le dernier fermé", Box::new(ReopenTab))
                     .separator()
                     .menu("Copier le chemin", Box::new(TreeCopyPath))
-                    .menu("Afficher dans le Finder", Box::new(TreeReveal))
+                    .menu(REVEAL, Box::new(TreeReveal))
             })
     }
 
@@ -1402,6 +1430,15 @@ impl Render for Workspace {
                     .min_h_0()
                     .pr(px(8.))
                     .pb(px(2.))
+                    .when(self.menus_shown, |d| {
+                        d.on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.menus_shown = false;
+                                cx.notify();
+                            }),
+                        )
+                    })
                     .when(self.zen, |d| d.pl(px(8.)))
                     .when(!self.zen, |d| d.child(self.render_stripe(cx)))
                     .child(div().flex_1().min_w_0().h_full().child(body)),

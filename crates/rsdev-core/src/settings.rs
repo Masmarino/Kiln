@@ -72,12 +72,28 @@ const THEMES: &[(&str, &str)] = &[
     ("light", "Clair"),
     ("system", "Système"),
 ];
+/// Les polices que chaque système livre, après celle de Kiln.
+#[cfg(target_os = "macos")]
 const FONTS: &[(&str, &str)] = &[
     ("", "Par défaut"),
     ("Menlo", "Menlo"),
     ("Monaco", "Monaco"),
     ("SF Mono", "SF Mono"),
     ("Courier New", "Courier New"),
+];
+#[cfg(windows)]
+const FONTS: &[(&str, &str)] = &[
+    ("", "Par défaut"),
+    ("Cascadia Mono", "Cascadia Mono"),
+    ("Consolas", "Consolas"),
+    ("Courier New", "Courier New"),
+];
+#[cfg(not(any(target_os = "macos", windows)))]
+const FONTS: &[(&str, &str)] = &[
+    ("", "Par défaut"),
+    ("DejaVu Sans Mono", "DejaVu Sans Mono"),
+    ("Liberation Mono", "Liberation Mono"),
+    ("Noto Sans Mono", "Noto Sans Mono"),
 ];
 const EFFORTS: &[(&str, &str)] = &[
     ("normal", "Plein régime"),
@@ -806,13 +822,13 @@ mod tests {
         let mut from = State::default();
         set(&mut from, "soft_wrap", Value::Bool(true)).unwrap();
         set(&mut from, "lint_pause", Value::Number(1500)).unwrap();
-        set(&mut from, "code_font", Value::Text("Monaco".into())).unwrap();
+        set(&mut from, "code_font", Value::Text(FONTS[1].0.into())).unwrap();
         from.recent.push("/autre".into());
         let mut to = State::default();
         to.recent.push("/mien".into());
         copy(&from, &mut to);
         assert!(to.soft_wrap && to.lint_pause_ms == 1500);
-        assert_eq!(to.font_family.as_deref(), Some("Monaco"));
+        assert_eq!(to.font_family.as_deref(), Some(FONTS[1].0));
         assert_eq!(
             to.recent,
             [std::path::PathBuf::from("/mien")],

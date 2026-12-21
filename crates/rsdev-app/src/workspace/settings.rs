@@ -155,7 +155,7 @@ impl Workspace {
                                         div()
                                             .text_xs()
                                             .text_color(cx.theme().muted_foreground)
-                                            .child(setting.help),
+                                            .child(crate::appearance::keys(setting.help)),
                                     ),
                             )
                             .child(control),

@@ -718,6 +718,8 @@ enum Panel {
 pub struct Workspace {
     /// La barre des menus, hors du Mac.
     menu_bar: Option<Entity<AppMenuBar>>,
+    /// Les menus sont dépliés dans la barre de titre, à la place du projet et de la branche (Windows et Linux).
+    menus_shown: bool,
     root: Option<PathBuf>,
     tree: Entity<TreeState>,
     expanded: HashSet<SharedString>,
@@ -971,6 +973,7 @@ impl Workspace {
 
         let mut this = Self {
             menu_bar: (!MAC).then(|| AppMenuBar::new(cx)),
+            menus_shown: false,
             root: None,
             tree,
             expanded: HashSet::new(),
