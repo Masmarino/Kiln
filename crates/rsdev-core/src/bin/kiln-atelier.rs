@@ -45,7 +45,10 @@ fn start() -> Result<(), String> {
         .block_on(run(
             agent,
             &copy,
-            task,
+            rsdev_core::atelier::Order {
+                text: task.to_string(),
+                ..Default::default()
+            },
             move |request| {
                 let allowed = match consent.as_str() {
                     "oui" => true,
@@ -55,6 +58,7 @@ fn start() -> Result<(), String> {
                 Box::pin(std::future::ready(allowed))
             },
             |event| match event {
+                Event::Session(_) => {}
                 Event::Text(text) => {
                     print!("{text}");
                     std::io::stdout().flush().ok();

@@ -19,7 +19,7 @@ use rsdev_core::atelier::{
     Agent, Request, Workcopy,
     controles::{self, Added, Checks, Outcome, Run},
     outils::{self, Missing},
-    taches::{self, Line, Record, Signal, State},
+    taches::{self, Line, Record, Remark, Signal, State},
 };
 
 use crate::{
@@ -34,8 +34,8 @@ pub enum AtelierEvent {
     Consent,
     /// À dire même si le panneau est fermé.
     Notice(String),
-    /// Relire les changements de cette tâche : son nom, sa copie, son titre et ses contrôles.
-    Review(String, Workcopy, String, Option<Checks>),
+    /// Relire les changements de cette tâche, dans cette copie.
+    Review(Box<Record>, Workcopy),
 }
 
 /// Une tâche en cours : les accords qu'elle attend, dans l'ordre. La lâcher l'arrête et refuse le reste.
@@ -76,6 +76,8 @@ pub struct Atelier {
     /// La suppression demandée une première fois.
     confirming: Option<String>,
     prompt: Entity<TextareaState>,
+    /// La suite à demander à l'agent de la tâche montrée.
+    next: Entity<TextareaState>,
     token: Entity<InputState>,
 }
 
@@ -92,6 +94,19 @@ fn duration(seconds: u64) -> String {
 
 fn many(count: usize, one: &str, more: &str) -> String {
     format!("{count} {}", if count < 2 { one } else { more })
+}
+
+/// Ce qu'on dit à l'agent d'un test qui échoue, avec la fin de sa sortie.
+fn broken(run: &Run) -> String {
+    let from = run.output.len().saturating_sub(80);
+    let output: Vec<String> = (run.output[from..].iter())
+        .map(|line| format!("    {line}"))
+        .collect();
+    format!(
+        "La commande `{}` échoue après tes changements. Trouve pourquoi et corrige. La fin de sa sortie :\n\n{}",
+        run.command,
+        output.join("\n")
+    )
 }
 
 impl Atelier {
@@ -116,6 +131,11 @@ impl Atelier {
                 TextareaState::new(window, cx)
                     .rows(5)
                     .placeholder("Le test de la moyenne échoue : trouve pourquoi et corrige")
+            }),
+            next: cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .rows(2)
+                    .placeholder("Ajoute aussi un test pour une liste vide")
             }),
             token: cx.new(|cx| {
                 InputState::new(window, cx)
@@ -239,8 +259,82 @@ impl Atelier {
             self.error = Some(format!("Tâche non créée : {error}").into());
             return cx.notify();
         }
+        self.selected = Some(record.id.clone());
+        self.error = None;
+        self.launch(&record, &store, agent, None, cx);
+        self.records.insert(0, record);
+        self.prompt
+            .update(cx, |field, cx| field.set_value("", window, cx));
+        cx.notify();
+    }
+
+    /// Renvoie l'agent au travail dans la même copie. `shown` est ce que le journal en garde.
+    fn follow(&mut self, id: &str, text: &str, shown: &str, cx: &mut Context<Self>) -> bool {
+        let busy = self.running.contains_key(id) || self.controls.contains_key(id);
+        let (Some(store), Some(Ok(agent)), true, true, false) = (
+            self.store.clone(),
+            self.agent.clone(),
+            self.trusted,
+            self.consent,
+            busy || text.trim().is_empty(),
+        ) else {
+            return false;
+        };
+        let Some(record) = self.records.iter_mut().find(|r| r.id == id) else {
+            return false;
+        };
+        record.again(shown);
+        let record = record.clone();
+        self.error = (record.save(&store).err())
+            .map(|error| format!("Tâche non enregistrée : {error}").into());
+        self.selected = Some(id.to_owned());
+        self.unfolded = None;
+        self.launch(&record, &store, agent, Some(text), cx);
+        cx.notify();
+        true
+    }
+
+    /// Les remarques de la relecture, gardées avec la tâche jusqu'à leur envoi.
+    pub fn keep_remarks(&mut self, id: &str, remarks: Vec<Remark>, cx: &mut Context<Self>) {
+        let Some(record) = self.records.iter_mut().find(|r| r.id == id) else {
+            return;
+        };
+        record.remarks = remarks;
+        if let Some(store) = &self.store
+            && let Err(error) = record.save(store)
+        {
+            self.error = Some(format!("Remarques non enregistrées : {error}").into());
+        }
+        cx.notify();
+    }
+
+    /// Envoie les remarques gardées. Faux si l'agent n'a pas pu repartir : elles restent.
+    pub fn send_remarks(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        let Some(record) = self.records.iter().find(|r| r.id == id) else {
+            return false;
+        };
+        let remarks = record.remarks.clone();
+        let shown: Vec<String> = (remarks.iter())
+            .map(|r| format!("{}, ligne {} : {}", r.path, r.line, r.text.trim()))
+            .collect();
+        let sent = !remarks.is_empty()
+            && self.follow(id, &taches::letter(&remarks), &shown.join("\n"), cx);
+        if sent {
+            self.keep_remarks(id, Vec::new(), cx);
+        }
+        sent
+    }
+
+    fn launch(
+        &mut self,
+        record: &Record,
+        store: &std::path::Path,
+        agent: Agent,
+        next: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
         let id = record.id.clone();
-        let taches::Live { mut signals, stop } = taches::start(&record, &store, agent);
+        let taches::Live { mut signals, stop } = taches::start(record, store, agent, next);
         let key = id.clone();
         let reading = cx.spawn(async move |this, cx| {
             while let Some(signal) = signals.next().await {
@@ -270,19 +364,13 @@ impl Atelier {
         })
         .detach();
         self.running.insert(
-            id.clone(),
+            id,
             Running {
                 asked: VecDeque::new(),
                 _stop: stop,
                 _reading: reading,
             },
         );
-        self.records.insert(0, record);
-        self.selected = Some(id);
-        self.error = None;
-        self.prompt
-            .update(cx, |field, cx| field.set_value("", window, cx));
-        cx.notify();
     }
 
     fn receive(&mut self, id: &str, signal: Signal, cx: &mut Context<Self>) {
@@ -291,6 +379,13 @@ impl Atelier {
         };
         match signal {
             Signal::Said(text) => record.say(Line::Said(text)),
+            Signal::Session(session) => {
+                record.session = Some(session);
+                // Tout de suite : si Kiln se ferme en route, l'agent pourra reprendre.
+                if let Some(store) = &self.store {
+                    record.save(store).ok();
+                }
+            }
             Signal::Asked { request, reply } => {
                 cx.emit(AtelierEvent::Notice(format!(
                     "Atelier : « {} » attend votre accord",
@@ -438,12 +533,7 @@ impl Atelier {
             return;
         };
         match record.workcopy(store) {
-            Some(copy) => cx.emit(AtelierEvent::Review(
-                id.to_owned(),
-                copy,
-                record.title(),
-                record.checks.clone(),
-            )),
+            Some(copy) => cx.emit(AtelierEvent::Review(Box::new(record.clone()), copy)),
             None => {
                 self.error = Some("La copie de cette tâche n'existe plus".into());
                 cx.notify();
@@ -745,27 +835,40 @@ impl Atelier {
             Outcome::Stopped => (None, format!("{} : arrêtée", run.command)),
             Outcome::Blocked(why) => (Some(false), format!("{} : {why}", run.command)),
         };
+        let fix = matches!(run.outcome, Outcome::Failed(_)).then(|| {
+            let (id, run) = (id.to_owned(), run.clone());
+            Button::new(("atelier-fix", ix))
+                .label("Faire corriger")
+                .xsmall()
+                .outline()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let shown = format!("Corriger l'échec de {}", run.command);
+                    this.follow(&id, &broken(&run), &shown, cx);
+                }))
+        });
         let key = (id.to_owned(), ix);
         let open = self.unfolded.as_ref() == Some(&key);
         v_flex()
             .gap_1()
             .child(
-                Self::check_line(good, "Tests", result, cx).when(!run.output.is_empty(), |d| {
-                    d.child(
-                        Button::new(("atelier-output", ix))
-                            .label(if open {
-                                "Masquer la sortie"
-                            } else {
-                                "Voir la sortie"
-                            })
-                            .xsmall()
-                            .ghost()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.unfolded = (!open).then(|| key.clone());
-                                cx.notify();
-                            })),
-                    )
-                }),
+                Self::check_line(good, "Tests", result, cx)
+                    .children(fix)
+                    .when(!run.output.is_empty(), |d| {
+                        d.child(
+                            Button::new(("atelier-output", ix))
+                                .label(if open {
+                                    "Masquer la sortie"
+                                } else {
+                                    "Voir la sortie"
+                                })
+                                .xsmall()
+                                .ghost()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.unfolded = (!open).then(|| key.clone());
+                                    cx.notify();
+                                })),
+                        )
+                    }),
             )
             .when(open, |d| {
                 d.child(
@@ -992,12 +1095,23 @@ impl Atelier {
                 .child(
                     div()
                         .id("atelier-asked")
-                        .max_h(px(120.))
+                        .max_h(px(200.))
                         .overflow_y_scroll()
                         .font_family(MONO)
                         .text_sm()
                         .child(request.title.clone()),
                 )
+                // Ce qu'on accorde ne doit pas se cacher sous le bord.
+                .children((request.title.lines().count() > 9).then(|| {
+                    Self::note(
+                        format!(
+                            "{} lignes : faites défiler pour tout lire avant d'accepter.",
+                            request.title.lines().count()
+                        ),
+                        cx,
+                    )
+                    .text_color(cx.theme().warning)
+                }))
                 .child(
                     h_flex()
                         .gap_2()
@@ -1078,8 +1192,16 @@ impl Atelier {
         let checks = (!running && self.changes.get(&id).is_some_and(|c| !c.is_empty()))
             .then(|| self.render_checks(record, cx))
             .flatten();
-        let journal = record.journal.iter().map(|line| match line {
+        let journal = record.turns().flatten().map(|line| match line {
             Line::Said(text) => div().text_sm().child(text.trim().to_owned()),
+            Line::Sent(text) => v_flex()
+                .gap_0p5()
+                .p_2()
+                .rounded(px(7.))
+                .bg(cx.theme().muted.opacity(0.5))
+                .text_sm()
+                .child(Self::note("Vous avez demandé", cx).text_xs())
+                .child(text.clone()),
             Line::Asked(title, allowed) => h_flex()
                 .gap_2()
                 .items_start()
@@ -1096,6 +1218,46 @@ impl Atelier {
                 )
                 .child(div().min_w_0().font_family(MONO).child(title.clone())),
         });
+        let ready = !running && !self.controls.contains_key(&id);
+        let next = ready.then(|| {
+            let id = id.clone();
+            v_flex()
+                .gap_2()
+                .max_w(px(620.))
+                .child(Self::note(
+                    "Demander une suite à l'agent, dans la même copie",
+                    cx,
+                ))
+                .child(Textarea::new(&self.next).aria_label("La suite à demander"))
+                .child(
+                    h_flex().child(
+                        Button::new("atelier-next")
+                            .label("Envoyer")
+                            .small()
+                            .outline()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let text = this.next.read(cx).value().trim().to_owned();
+                                if this.follow(&id, &text, &text, cx) {
+                                    this.next
+                                        .update(cx, |field, cx| field.set_value("", window, cx));
+                                }
+                            })),
+                    ),
+                )
+        });
+        let kept = (ready && !record.remarks.is_empty()).then(|| {
+            Self::note(
+                format!(
+                    "{} : « Relire » pour les envoyer.",
+                    many(
+                        record.remarks.len(),
+                        "remarque pas encore envoyée",
+                        "remarques pas encore envoyées"
+                    )
+                ),
+                cx,
+            )
+        });
         v_flex()
             .gap_4()
             .child(head)
@@ -1103,7 +1265,9 @@ impl Atelier {
             .children(failure)
             .children(checks)
             .children(changes)
+            .children(kept)
             .child(v_flex().gap_2().children(journal))
+            .children(next)
     }
 }
 

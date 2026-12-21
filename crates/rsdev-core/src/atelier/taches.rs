@@ -2,8 +2,11 @@
 //! copie du projet ; on les retrouve au prochain lancement.
 
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
+    sync::Mutex,
+    time::Duration,
 };
 
 use futures::{
@@ -12,7 +15,7 @@ use futures::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Agent, End, Event, Request, Workcopy, controles::Checks, run};
+use super::{Agent, End, Event, Order, Request, Workcopy, controles::Checks, run};
 
 const FILE: &str = "tache.json";
 /// Le journal gardé : de quoi comprendre, pas de quoi remplir le disque.
@@ -33,6 +36,42 @@ pub enum Line {
     Said(String),
     /// Un accord demandé, et la réponse.
     Asked(String, bool),
+    /// Ce que l'utilisateur a renvoyé à l'agent.
+    Sent(String),
+}
+
+/// Une remarque de l'utilisateur sur un bloc.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Remark {
+    pub path: String,
+    pub line: usize,
+    /// Les lignes changées, avec leur signe, telles qu'elles étaient à l'écran.
+    pub code: String,
+    pub text: String,
+}
+
+/// Le message qui porte ces remarques à l'agent.
+pub fn letter(remarks: &[Remark]) -> String {
+    /// De quoi reconnaître le bloc ; l'agent a le fichier.
+    const LINES: usize = 30;
+    let mut out = String::from("J'ai relu tes changements. Voici mes remarques.\n");
+    for remark in remarks {
+        let mut code: Vec<&str> = remark.code.lines().take(LINES).collect();
+        if remark.code.lines().count() > LINES {
+            code.push("…");
+        }
+        // Une barrière plus longue que celles du code cité, qui ne peut donc pas la fermer.
+        let longest = (remark.code.split(|c| c != '`').map(str::len)).max();
+        let fence = "`".repeat(longest.unwrap_or(0).max(2) + 1);
+        out.push_str(&format!(
+            "\n## {}, ligne {}\n\n{fence}diff\n{}\n{fence}\n\n{}\n",
+            remark.path,
+            remark.line,
+            code.join("\n"),
+            remark.text.trim()
+        ));
+    }
+    out
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +87,12 @@ pub struct Record {
     /// Ce que les contrôles ont dit, une fois la tâche finie.
     #[serde(default)]
     pub checks: Option<Checks>,
+    /// La session de l'agent, pour qu'il reprenne là où il en était.
+    #[serde(default)]
+    pub session: Option<String>,
+    /// Les remarques pas encore envoyées.
+    #[serde(default)]
+    pub remarks: Vec<Remark>,
 }
 
 pub fn now() -> u64 {
@@ -67,6 +112,8 @@ impl Record {
             seconds: 0,
             journal: Vec::new(),
             checks: None,
+            session: None,
+            remarks: Vec::new(),
         }
     }
 
@@ -87,6 +134,27 @@ impl Record {
         }
         let excess = self.journal.len().saturating_sub(LINES);
         self.journal.drain(..excess);
+    }
+
+    /// Le journal par tours, le plus récent d'abord : une demande, et ce qu'elle a donné.
+    pub fn turns(&self) -> impl Iterator<Item = &[Line]> {
+        let starts = |ix: &usize| *ix == 0 || matches!(self.journal[*ix], Line::Sent(_));
+        let mut end = self.journal.len();
+        let cuts: Vec<usize> = (0..end).filter(starts).collect();
+        cuts.into_iter().rev().map(move |from| {
+            let turn = &self.journal[from..end];
+            end = from;
+            turn
+        })
+    }
+
+    /// Repart pour un tour : les contrôles d'avant ne valent plus.
+    pub fn again(&mut self, text: &str) {
+        self.say(Line::Sent(text.trim().to_owned()));
+        self.state = State::Running;
+        self.started = now();
+        self.seconds = 0;
+        self.checks = None;
     }
 
     pub fn save(&self, store: &Path) -> Result<(), String> {
@@ -141,6 +209,7 @@ pub fn list(store: &Path, project: &Path) -> Vec<Record> {
 
 /// Ce qu'une tâche en cours envoie à l'interface.
 pub enum Signal {
+    Session(String),
     Said(String),
     /// L'agent attend une réponse. Lâcher `reply` sans répondre vaut un refus.
     Asked {
@@ -156,17 +225,62 @@ pub struct Live {
     pub stop: oneshot::Sender<()>,
 }
 
-/// Prépare la copie puis lance l'agent, sur un fil à part.
-pub fn start(record: &Record, store: &Path, agent: Agent) -> Live {
+/// Les copies où un agent travaille. Arrêté, il met jusqu'à dix secondes à partir : un autre ne doit pas le croiser.
+static BUSY: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+struct Busy(PathBuf);
+
+impl Busy {
+    fn wait(place: &Path) -> Self {
+        while !lock().insert(place.to_owned()) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Self(place.to_owned())
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        lock().remove(&self.0);
+    }
+}
+
+fn lock() -> std::sync::MutexGuard<'static, BTreeSet<PathBuf>> {
+    BUSY.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Lance l'agent, sur un fil à part : sur la demande de la tâche, dans une copie neuve, ou sur `next`, dans la même.
+pub fn start(record: &Record, store: &Path, agent: Agent, next: Option<&str>) -> Live {
     let (send, signals) = mpsc::unbounded();
     let (stop, stopped) = oneshot::channel::<()>();
-    let (project, place, prompt) = (
-        record.project.clone(),
-        record.place(store),
-        record.prompt.clone(),
-    );
+    let (project, place) = (record.project.clone(), record.place(store));
+    let again = next.is_some();
+    let order = match next {
+        None => Order {
+            text: record.prompt.clone(),
+            ..Order::default()
+        },
+        Some(text) => Order {
+            // Il a pu être refusé des blocs : la copie n'est plus ce qu'il en a laissé.
+            text: format!(
+                "{}\n\nDes changements ont pu être retirés de ces fichiers depuis ton dernier passage : relis-les avant d'y toucher.",
+                text.trim()
+            ),
+            session: record.session.clone(),
+            reminder: format!(
+                "Tu as déjà travaillé dans ce dossier sur cette demande :\n\n{}",
+                record.prompt
+            ),
+        },
+    };
     std::thread::spawn(move || {
-        let ended = Workcopy::create(&project, &place).and_then(|copy| {
+        let busy = Busy::wait(&place);
+        let copy = if again {
+            Workcopy::open(&place).ok_or_else(|| "la copie de cette tâche n'existe plus".into())
+        } else {
+            Workcopy::create(&project, &place)
+        };
+        let ended = copy.and_then(|copy| {
             let (ask, tell) = (send.clone(), send.clone());
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -175,20 +289,24 @@ pub fn start(record: &Record, store: &Path, agent: Agent) -> Live {
                 .block_on(run(
                     agent,
                     &copy,
-                    &prompt,
+                    order,
                     move |request| {
                         let (reply, answer) = oneshot::channel();
                         ask.unbounded_send(Signal::Asked { request, reply }).ok();
                         async move { answer.await.unwrap_or(false) }.boxed()
                     },
                     move |event| {
-                        if let Event::Text(text) = event {
-                            tell.unbounded_send(Signal::Said(text)).ok();
-                        }
+                        let signal = match event {
+                            Event::Text(text) => Signal::Said(text),
+                            Event::Session(session) => Signal::Session(session),
+                            _ => return,
+                        };
+                        tell.unbounded_send(signal).ok();
                     },
                     stopped.map(|_| ()),
                 ))
         });
+        drop(busy);
         let state = match ended {
             Ok(End::Done) => State::Review,
             Ok(End::Cancelled) => State::Stopped,
@@ -233,6 +351,63 @@ mod tests {
         );
         found[1].remove(store.path()).unwrap();
         assert_eq!(list(store.path(), project).len(), 1);
+    }
+
+    #[test]
+    fn remarks_are_sent_with_their_code_and_survive_a_restart() {
+        let store = tempfile::tempdir().unwrap();
+        let mut record = Record::new(Path::new("/p"), "Corriger");
+        record.state = State::Review;
+        record.session = Some("s".into());
+        record.remarks.push(Remark {
+            path: "a.md".into(),
+            line: 4,
+            code: "-un\n+```sh".into(),
+            text: " Garde l'ancien nom.\n".into(),
+        });
+        record.save(store.path()).unwrap();
+        let mut found = list(store.path(), Path::new("/p")).remove(0);
+        assert_eq!(found, record);
+        let letter = letter(&found.remarks);
+        assert!(
+            letter.ends_with(
+                "\n## a.md, ligne 4\n\n````diff\n-un\n+```sh\n````\n\nGarde l'ancien nom.\n"
+            ),
+            "{letter}"
+        );
+        found.checks = Some(Checks::default());
+        found.again(&letter);
+        assert_eq!(
+            (found.state.clone(), found.checks.clone()),
+            (State::Running, None)
+        );
+        found.say(Line::Said("fait".into()));
+        found.again("encore");
+        let turns: Vec<usize> = found.turns().map(<[Line]>::len).collect();
+        assert_eq!(turns, [1, 2]);
+        assert_eq!(found.turns().next().unwrap(), [Line::Sent("encore".into())]);
+        // Une tâche d'avant les remarques se relit.
+        let mut old = serde_json::to_value(&record).unwrap();
+        for key in ["checks", "session", "remarks"] {
+            old.as_object_mut().unwrap().remove(key);
+        }
+        assert!(
+            serde_json::from_value::<Record>(old)
+                .unwrap()
+                .remarks
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn two_agents_never_share_a_copy() {
+        let place = Path::new("/essai/deux-agents");
+        let first = Busy::wait(place);
+        let second = std::thread::spawn(move || drop(Busy::wait(place)));
+        std::thread::sleep(Duration::from_millis(250));
+        assert!(!second.is_finished());
+        drop(first);
+        second.join().unwrap();
     }
 
     #[test]

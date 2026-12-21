@@ -117,6 +117,22 @@ pub struct Taken {
     pub clashes: Vec<Clash>,
 }
 
+impl Block {
+    /// La première ligne changée, et les lignes changées avec leur signe : de quoi en parler à l'agent.
+    pub fn quote(&self) -> (usize, String) {
+        let changed: Vec<&Shown> = (self.lines.iter())
+            .filter(|l| l.mark != Mark::Same)
+            .collect();
+        let code: Vec<String> = (changed.iter())
+            .map(|l| {
+                let sign = if l.mark == Mark::Added { '+' } else { '-' };
+                format!("{sign}{}", l.text)
+            })
+            .collect();
+        (changed.first().map_or(1, |l| l.number), code.join("\n"))
+    }
+}
+
 impl Change {
     pub fn counts(&self) -> (usize, usize) {
         let count = |mark| {
@@ -743,6 +759,7 @@ mod tests {
                 .iter()
                 .any(|l| l.mark == Mark::Removed && l.number == 9)
         );
+        assert_eq!(changes[0].blocks[1].quote(), (9, "-neuf\n+NEUF".into()));
 
         b.take(&changes[0], Some(&[1]));
         assert_eq!(b.mine("a.txt"), START.replace("neuf", "NEUF"));

@@ -5,13 +5,16 @@ use std::path::PathBuf;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
-    h_flex, v_flex,
+    h_flex,
+    input::{Textarea, TextareaState},
+    v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rsdev_core::atelier::{
     Workcopy,
     relecture::{Change, Kind, Mark, Taken, Undo, Written},
+    taches::{Record, Remark},
 };
 
 use crate::{
@@ -38,6 +41,10 @@ pub enum ReviewEvent {
     Open(String),
     /// Ce qu'il reste à relire a changé.
     Changed,
+    /// Les remarques à garder avec la tâche.
+    Remarks(Vec<Remark>),
+    /// Renvoyer l'agent au travail avec elles.
+    Send,
     Failed(String),
     Close,
 }
@@ -70,6 +77,9 @@ pub struct ReviewView {
     undos: Vec<(Undo, bool)>,
     clashes: Vec<Clash>,
     working: bool,
+    remarks: Vec<Remark>,
+    /// La remarque en cours d'écriture : son bloc, et son champ.
+    draft: Option<(Remark, Entity<TextareaState>)>,
     scroll: UniformListScrollHandle,
 }
 
@@ -82,18 +92,12 @@ fn borrowed(pick: &Pick) -> Vec<(&Change, Option<&[usize]>)> {
 }
 
 impl ReviewView {
-    pub fn new(
-        root: PathBuf,
-        copy: Workcopy,
-        title: String,
-        note: Option<(String, bool)>,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(copy: Workcopy, record: &Record, cx: &mut Context<Self>) -> Self {
         let mut view = Self {
-            root,
+            root: record.project.clone(),
             copy,
-            title,
-            note,
+            title: record.title(),
+            note: (record.checks.as_ref()).map(|c| (c.summary(), c.worrying())),
             changes: None,
             selected: 0,
             rows: Vec::new(),
@@ -101,6 +105,8 @@ impl ReviewView {
             undos: Vec::new(),
             clashes: Vec::new(),
             working: false,
+            remarks: record.remarks.clone(),
+            draft: None,
             scroll: UniformListScrollHandle::new(),
         };
         view.reload(cx);
@@ -291,6 +297,140 @@ impl ReviewView {
         cx.notify();
     }
 
+    /// Ouvre une remarque sur ce bloc du fichier montré.
+    fn remark(&mut self, block: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(change) = self.current() else {
+            return;
+        };
+        let Some((line, code)) = change.blocks.get(block).map(|b| b.quote()) else {
+            return;
+        };
+        let remark = Remark {
+            path: change.path.clone(),
+            line,
+            code,
+            text: String::new(),
+        };
+        let field = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .rows(3)
+                .placeholder("Ce qu'il faut changer ici")
+        });
+        field.update(cx, |field, cx| field.focus(window, cx));
+        self.draft = Some((remark, field));
+        cx.notify();
+    }
+
+    fn add_remark(&mut self, cx: &mut Context<Self>) {
+        let Some((mut remark, field)) = self.draft.take() else {
+            return;
+        };
+        remark.text = field.read(cx).value().trim().to_owned();
+        if !remark.text.is_empty() {
+            self.remarks.push(remark);
+            cx.emit(ReviewEvent::Remarks(self.remarks.clone()));
+        }
+        cx.notify();
+    }
+
+    fn render_draft(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let (remark, field) = self.draft.as_ref()?;
+        Some(
+            v_flex()
+                .flex_shrink_0()
+                .p_3()
+                .gap_2()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .child(div().text_sm().child(format!(
+                    "Remarque sur {}, ligne {}",
+                    remark.path, remark.line
+                )))
+                .child(Textarea::new(field).aria_label("Votre remarque"))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("remark-add")
+                                .label("Ajouter la remarque")
+                                .small()
+                                .primary()
+                                .on_click(cx.listener(|this, _, _, cx| this.add_remark(cx))),
+                        )
+                        .child(
+                            Button::new("remark-cancel")
+                                .label("Annuler")
+                                .small()
+                                .ghost()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.draft = None;
+                                    cx.notify();
+                                })),
+                        ),
+                ),
+        )
+    }
+
+    /// Les remarques écrites, sous la liste des fichiers.
+    fn render_remarks(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if self.remarks.is_empty() {
+            return None;
+        }
+        let rows = self.remarks.iter().enumerate().map(|(ix, remark)| {
+            h_flex()
+                .items_start()
+                .gap_1()
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_xs()
+                                .truncate()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!("{}, ligne {}", remark.path, remark.line)),
+                        )
+                        .child(div().text_sm().child(remark.text.clone())),
+                )
+                .child(
+                    Button::new(("remark-remove", ix))
+                        .icon(icon("x"))
+                        .xsmall()
+                        .ghost()
+                        .tooltip("Retirer cette remarque")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.remarks.remove(ix);
+                            cx.emit(ReviewEvent::Remarks(this.remarks.clone()));
+                            cx.notify();
+                        })),
+                )
+        });
+        Some(
+            v_flex()
+                .mt_3()
+                .px_2()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Remarques pour l'agent"),
+                )
+                .children(rows)
+                .child(
+                    h_flex().child(
+                        Button::new("remark-send")
+                            .label("Renvoyer à l'agent")
+                            .small()
+                            .primary()
+                            .disabled(self.working || self.draft.is_some())
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ReviewEvent::Send))),
+                    ),
+                ),
+        )
+    }
+
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let changes = self.changes.as_deref().unwrap_or_default();
         let (added, removed) =
@@ -460,6 +600,7 @@ impl ReviewView {
             .border_r_1()
             .border_color(cx.theme().border)
             .children(rows)
+            .children(self.render_remarks(cx))
     }
 
     fn render_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -501,6 +642,15 @@ impl ReviewView {
                                 this.refuse(pick, cx);
                             }
                         })),
+                )
+                .child(
+                    Button::new(("remark-block", block))
+                        .label("Commenter")
+                        .xsmall()
+                        .ghost()
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| this.remark(block, window, cx)),
+                        ),
                 )
                 .child(
                     div()
@@ -664,6 +814,7 @@ impl ReviewView {
                     .child(note)
             }))
             .child(div().flex_1().min_h_0().child(list))
+            .children(self.render_draft(cx))
     }
 }
 
@@ -677,6 +828,8 @@ impl Render for ReviewView {
                 .child(self.render_files(cx))
                 .child(self.render_change(&change, cx))
                 .into_any_element(),
+            // Des remarques restent à envoyer, même quand tous les blocs sont tranchés.
+            (None, Some(_)) if !self.remarks.is_empty() => self.render_files(cx).into_any_element(),
             (None, Some(_)) => empty_state(
                 "check",
                 "Tout est relu",
@@ -696,7 +849,7 @@ impl Render for ReviewView {
 #[cfg(test)]
 mod tests {
     // Pas de `super::*` : il ramènerait la macro `test` de GPUI, que `#[test]` appellerait en boucle.
-    use super::{ReviewEvent, ReviewView, Workcopy};
+    use super::{Record, ReviewEvent, ReviewView, Workcopy};
     use gpui_kit::{Entity, TestAppContext, VisualTestContext};
     use std::{cell::RefCell, fs, path::Path, rc::Rc};
 
@@ -733,8 +886,8 @@ mod tests {
         fs::write(copy.dir.join("a.txt"), "UN\ndeux\nTROIS\n").unwrap();
         fs::write(copy.dir.join("b.txt"), "neuf\n").unwrap();
 
-        let (view, cx) = cx
-            .add_window_view(|_, cx| ReviewView::new(root.clone(), copy, "Essai".into(), None, cx));
+        let (view, cx) =
+            cx.add_window_view(|_, cx| ReviewView::new(copy, &Record::new(&root, "Essai"), cx));
         let opened = Rc::new(RefCell::new(Vec::new()));
         let seen = opened.clone();
         let _events = cx.update(|_, cx| {
@@ -747,6 +900,18 @@ mod tests {
         let read = |name: &str| fs::read_to_string(root.join(name)).unwrap_or_default();
         assert_eq!(left(&view, cx), 2);
 
+        // Une remarque vide ne compte pas ; une vraie cite le bloc.
+        view.update_in(cx, |view, window, cx| {
+            view.remark(1, window, cx);
+            view.add_remark(cx);
+            assert!(view.remarks.is_empty() && view.draft.is_none());
+            view.remark(1, window, cx);
+            let field = view.draft.as_ref().unwrap().1.clone();
+            field.update(cx, |field, cx| field.set_value("En minuscules", window, cx));
+            view.add_remark(cx);
+            let remark = &view.remarks[0];
+            assert_eq!((remark.line, remark.code.as_str()), (3, "-trois\n+TROIS"));
+        });
         view.update(cx, |view, cx| {
             let pick = view.pick(Some(vec![1])).unwrap();
             view.take(pick, cx);

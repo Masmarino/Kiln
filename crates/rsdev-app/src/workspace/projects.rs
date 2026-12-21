@@ -274,10 +274,8 @@ impl Workspace {
                 }
             }
             AtelierEvent::Notice(message) => self.report(message.clone(), cx),
-            AtelierEvent::Review(id, copy, title, checks) => {
-                let note = checks.as_ref().map(|c| (c.summary(), c.worrying()));
-                let copy = copy.clone();
-                self.show_review(id.clone(), copy, title.clone(), note, window, cx)
+            AtelierEvent::Review(record, copy) => {
+                self.show_review(record, copy.clone(), window, cx)
             }
         }
     }
@@ -285,17 +283,16 @@ impl Workspace {
     /// Montre les changements d'une tâche, à reprendre ou à refuser.
     fn show_review(
         &mut self,
-        id: String,
+        record: &rsdev_core::atelier::taches::Record,
         copy: rsdev_core::atelier::Workcopy,
-        title: String,
-        note: Option<(String, bool)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(root) = self.root.clone() else {
             return;
         };
-        let view = cx.new(|cx| ReviewView::new(root.clone(), copy, title, note, cx));
+        let view = cx.new(|cx| ReviewView::new(copy, record, cx));
+        let id = record.id.clone();
         let subscription = cx.subscribe_in(&view, window, move |this, view, event, window, cx| {
             match event {
                 ReviewEvent::Take(pick) => {
@@ -321,6 +318,19 @@ impl Workspace {
                         "Gardez une version pour chaque conflit, puis enregistrez",
                         cx,
                     );
+                }
+                ReviewEvent::Remarks(remarks) => this.atelier.update(cx, |atelier, cx| {
+                    atelier.keep_remarks(&id, remarks.clone(), cx)
+                }),
+                ReviewEvent::Send => {
+                    if this.atelier.update(cx, |atelier, cx| atelier.send_remarks(&id, cx)) {
+                        this.review = None;
+                        this.panel = Some(Panel::Atelier);
+                        this.focus_editor(window, cx);
+                        cx.notify();
+                    } else {
+                        this.report("L'agent ne peut pas repartir : ouvrez l'Atelier pour voir ce qui manque", cx);
+                    }
                 }
                 ReviewEvent::Failed(error) => {
                     let line = error.lines().next().unwrap_or_default();

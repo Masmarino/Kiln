@@ -322,6 +322,10 @@ panneau.
 - **Relire** : les fichiers changés, bloc par bloc. *Reprendre* écrit dans le projet, sans commit ni index ; *Refuser* retire
   le changement de la copie. Un seul bloc, un fichier ou tout ; « Annuler le dernier geste » revient en arrière tant que la
   relecture est ouverte et que les fichiers n'ont pas changé depuis. Les versions passent aussi dans l'historique local.
+- **Renvoyer à l'agent** : *Commenter* un bloc, puis *Renvoyer à l'agent*, qui reprend dans la même copie en se souvenant de
+  son travail. On peut aussi lui demander une suite depuis la tâche, ou *Faire corriger* un test qui échoue. Une remarque pas
+  encore envoyée est gardée avec la tâche. Une tâche arrêtée, ou coupée par la fermeture de Kiln, se relance de même.
+  L'agent ne voit pas ce que vous avez changé dans le projet depuis le départ.
 - **Si vous avez continué à coder** : vos changements et ceux de l'agent sont fusionnés. Aux mêmes lignes, rien n'est écrit ;
   Kiln peut, sur demande, écrire les deux versions avec des marques de conflit, à trancher dans l'éditeur.
 - Les liens symboliques et les sous-modules ne se reprennent pas, ni rien qui sortirait du projet. Un fichier devenu

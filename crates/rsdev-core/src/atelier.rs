@@ -28,8 +28,8 @@ use agent_client_protocol::{
     v1::schema::{
         CancelNotification, ContentBlock, InitializeRequest, NewSessionRequest,
         PermissionOptionKind, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest,
-        RequestPermissionResponse, SelectedPermissionOutcome, SessionNotification, SessionUpdate,
-        SetSessionModeRequest, StopReason, TextContent,
+        RequestPermissionResponse, ResumeSessionRequest, SelectedPermissionOutcome,
+        SessionNotification, SessionUpdate, SetSessionModeRequest, StopReason, TextContent,
     },
 };
 use futures::future::BoxFuture;
@@ -53,12 +53,30 @@ pub struct Request {
     pub kind: String,
 }
 
+/// Ce qu'on demande à l'agent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Order {
+    pub text: String,
+    /// La session à reprendre : il se souvient alors de ce qu'il a fait.
+    pub session: Option<String>,
+    /// Ce qu'il faut lui rappeler si elle ne peut pas être reprise.
+    pub reminder: String,
+}
+
 /// Ce que l'agent raconte en travaillant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
+    /// Le nom de sa session, pour la reprendre plus tard.
+    Session(String),
     Text(String),
-    Tool { title: String, status: String },
-    Asked { request: Request, allowed: bool },
+    Tool {
+        title: String,
+        status: String,
+    },
+    Asked {
+        request: Request,
+        allowed: bool,
+    },
 }
 
 /// Comment la tâche s'est finie.
@@ -325,12 +343,12 @@ fn label<T: serde::Serialize>(value: &T) -> String {
         .unwrap_or_default()
 }
 
-/// Confie `task` à l'agent dans `copy`. `decide` répond à ses demandes, `tell` reçoit ce qu'il raconte, et `stop` l'arrête
+/// Confie `order` à l'agent dans `copy`. `decide` répond à ses demandes, `tell` reçoit ce qu'il raconte, et `stop` l'arrête
 /// dès qu'il se termine.
 pub async fn run(
     agent: Agent,
     copy: &Workcopy,
-    task: &str,
+    order: Order,
     decide: impl Fn(Request) -> BoxFuture<'static, bool> + Send + Sync + 'static,
     tell: impl Fn(Event) + Send + Sync + Clone + 'static,
     stop: impl Future<Output = ()> + Send,
@@ -341,7 +359,7 @@ pub async fn run(
     let config = AcpAgentConfig::new(launch.program)
         .args(launch.args)
         .envs(launch.env);
-    let (told, dir, task) = (tell.clone(), copy.dir.clone(), task.to_owned());
+    let (told, named, dir) = (tell.clone(), tell.clone(), copy.dir.clone());
     // Un agent qui sort mal une fois la tâche finie ne la fait pas passer pour ratée.
     let ended = Arc::new(Mutex::new(None));
     let outcome = ended.clone();
@@ -392,18 +410,39 @@ pub async fn run(
             agent_client_protocol::on_receive_request!(),
         )
         .connect_with(AcpAgent::new(config), async move |agent| {
-            agent
+            let able = agent
                 .send_request(InitializeRequest::new(ProtocolVersion::V1))
                 .block_task()
-                .await?;
+                .await?
+                .agent_capabilities;
             // Les permissions et crochets personnels de Claude Code ne valent pas ici : seul le projet compte.
             let meta = json!({ "claudeCode": { "options": {
                 "settingSources": ["project"],
                 "allowDangerouslySkipPermissions": false,
             } } });
-            let mut start = NewSessionRequest::new(dir);
-            start.meta = meta.as_object().cloned();
-            let session = agent.send_request(start).block_task().await?.session_id;
+            let meta = meta.as_object().cloned();
+            let mut resumed = None;
+            if let Some(session) = order.session
+                && able.session_capabilities.resume.is_some()
+            {
+                let mut resume = ResumeSessionRequest::new(session.clone(), dir.clone());
+                resume.meta = meta.clone();
+                // Une session perdue n'empêche pas de travailler : on en ouvre une autre.
+                let found = agent.send_request(resume).block_task().await;
+                resumed = found.is_ok().then(|| session.into());
+            }
+            let (session, text) = match resumed {
+                Some(session) => (session, order.text),
+                None => {
+                    let mut start = NewSessionRequest::new(dir);
+                    start.meta = meta;
+                    let session = agent.send_request(start).block_task().await?.session_id;
+                    let text = [order.reminder, order.text];
+                    let text = text.into_iter().filter(|t| !t.is_empty());
+                    (session, text.collect::<Vec<_>>().join("\n\n"))
+                }
+            };
+            named(Event::Session(session.to_string()));
             // L'adaptateur démarre en « auto », où l'agent s'accorde beaucoup lui-même : on impose de demander.
             agent
                 .send_request(SetSessionModeRequest::new(session.clone(), "default"))
@@ -411,7 +450,7 @@ pub async fn run(
                 .await?;
             let prompt = PromptRequest::new(
                 session.clone(),
-                vec![ContentBlock::Text(TextContent::new(task))],
+                vec![ContentBlock::Text(TextContent::new(text))],
             );
             let work = agent.send_request(prompt).block_task();
             futures::pin_mut!(work, stop);
@@ -565,11 +604,14 @@ def read(): return json.loads(sys.stdin.readline())
 session = {"sessionId": "s"}
 while True:
     m = read(); way = m.get("method"); done = lambda r: send({"id": m["id"], "result": r})
-    if way == "initialize": done({"protocolVersion": 1, "agentCapabilities": {}})
+    if way == "initialize": done({"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"resume": {}}}})
+    elif way == "session/resume":
+        if m["params"]["sessionId"] == "s": os.chdir(m["params"]["cwd"]); done({})
+        else: send({"id": m["id"], "error": {"code": -32002, "message": "inconnue"}})
     elif way == "session/new": os.chdir(m["params"]["cwd"]); done(session)
     elif way == "session/set_mode": open("mode", "w").write(m["params"]["modeId"]); done({})
     elif way == "session/prompt":
-        prompt = m["id"]
+        prompt = m["id"]; open("demande", "w").write(m["params"]["prompt"][0]["text"])
         if "attends" in m["params"]["prompt"][0]["text"]:
             while read().get("method") != "session/cancel": pass
             send({"id": prompt, "result": {"stopReason": "cancelled"}}); continue
@@ -588,6 +630,15 @@ while True:
 
     #[cfg(unix)]
     fn hand(task: &str, allow: bool) -> (End, Workcopy, Vec<Event>, tempfile::TempDir) {
+        let order = Order {
+            text: task.into(),
+            ..Order::default()
+        };
+        ask(order, allow)
+    }
+
+    #[cfg(unix)]
+    fn ask(order: Order, allow: bool) -> (End, Workcopy, Vec<Event>, tempfile::TempDir) {
         let (dir, root) = project();
         let copy = Workcopy::create(&root, &dir.path().join("copie")).unwrap();
         let agent = Agent {
@@ -597,7 +648,8 @@ while True:
         };
         let events = Arc::new(Mutex::new(Vec::new()));
         let seen = events.clone();
-        let stop = tokio::time::Duration::from_millis(if task == "attends" { 300 } else { 60_000 });
+        let stop =
+            tokio::time::Duration::from_millis(if order.text == "attends" { 300 } else { 60_000 });
         let end = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -605,7 +657,7 @@ while True:
             .block_on(run(
                 agent,
                 &copy,
-                task,
+                order,
                 move |request| Box::pin(std::future::ready(allow && request.kind == "edit")),
                 move |event| seen.lock().unwrap().push(event),
                 async move { tokio::time::sleep(stop).await },
@@ -625,14 +677,39 @@ while True:
         // Jamais « toujours », même proposé en premier ; et l'agent est bien mis en mode « demander ».
         assert_eq!(read(&copy, "choix"), "once");
         assert_eq!(read(&copy, "mode"), "default");
-        assert_eq!(events[0], Event::Text("je regarde".into()));
-        assert!(matches!(&events[1], Event::Asked { request, allowed: true }
+        assert_eq!(events[0], Event::Session("s".into()));
+        assert_eq!(events[1], Event::Text("je regarde".into()));
+        assert!(matches!(&events[2], Event::Asked { request, allowed: true }
             if request.title == "Modifier a.txt"));
 
         let (end, copy, _, _dir) = hand("fais", false);
         assert_eq!(end, End::Done);
         assert_eq!(read(&copy, "a.txt"), "un\n");
         assert_eq!(read(&copy, "choix"), "no");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_session_is_resumed_or_the_request_is_repeated() {
+        let order = |session: &str| Order {
+            text: "corrige".into(),
+            session: Some(session.into()),
+            reminder: "au départ".into(),
+        };
+        let asked = |copy: &Workcopy| fs::read_to_string(copy.dir.join("demande")).unwrap();
+        let (end, copy, events, _dir) = ask(order("s"), true);
+        assert_eq!((end, asked(&copy).as_str()), (End::Done, "corrige"));
+        assert_eq!(events[0], Event::Session("s".into()));
+        // Le mode « demander » est imposé aussi à une session reprise.
+        assert_eq!(
+            fs::read_to_string(copy.dir.join("mode")).unwrap(),
+            "default"
+        );
+        let (end, copy, _, _dir) = ask(order("perdue"), true);
+        assert_eq!(
+            (end, asked(&copy).as_str()),
+            (End::Done, "au départ\n\ncorrige")
+        );
     }
 
     #[cfg(unix)]
