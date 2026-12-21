@@ -51,11 +51,13 @@ pub fn chassis(cx: &App) -> Background {
     )
 }
 
-/// Un îlot : une surface arrondie posée sur le châssis.
+/// Un îlot : une surface arrondie posée sur le châssis. GPUI coupe ce qui dépasse au carré, pas selon l'arrondi : la marge du
+/// bas tient les fonds du contenu (éditeur, terminal, lignes choisies) hors des coins.
 pub fn island(background: Hsla, cx: &App) -> Div {
     div()
         .size_full()
         .overflow_hidden()
+        .pb(px(8.))
         .rounded(px(12.))
         .border_1()
         .border_color(cx.theme().border)

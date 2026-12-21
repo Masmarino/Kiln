@@ -1234,7 +1234,7 @@ impl Render for CommitView {
             .size_full()
             .items_stretch()
             .children(self.render_hunks(cx))
-            .child(Diff::new(&self.diff).w_full().flex_1().min_h_0());
+            .child(Diff::new(&self.diff).w_full().flex_1().min_h_0().border_0());
         h_flex()
             .size_full()
             .gap(px(6.))
@@ -1245,11 +1245,12 @@ impl Render for CommitView {
                     .child(crate::widgets::island(cx.theme().sidebar, cx).child(list)),
             )
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .child(crate::widgets::island(cx.theme().background, cx).child(changes)),
+                div().flex_1().min_w_0().h_full().child(
+                    crate::widgets::island(cx.theme().background, cx)
+                        // L'en-tête du comparateur est teinté : le haut aussi.
+                        .pt(px(8.))
+                        .child(changes),
+                ),
             )
     }
 }
