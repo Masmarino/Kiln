@@ -571,13 +571,13 @@ impl Render for Quality {
                     .min_h_0()
                     .overflow_y_scroll()
                     .pb_3()
-                    .child(Self::section("OUTILS DÉTECTÉS", cx))
+                    .child(Self::section("Outils détectés", cx))
                     .children(tools)
                     .when(!self.proposals.is_empty(), |d| {
                         d.child(
                             h_flex()
                                 .items_center()
-                                .child(Self::section("À AJOUTER À CE PROJET", cx))
+                                .child(Self::section("À ajouter à ce projet", cx))
                                 .child(div().flex_1())
                                 .children(all_quality)
                                 .children(all_security),
@@ -592,7 +592,7 @@ impl Render for Quality {
                                     Some(_) => format!(
                                         "PROBLÈMES DU PROJET — {errors} erreur(s), {warnings} avertissement(s)"
                                     ),
-                                    None => "PROBLÈMES DU PROJET".to_owned(),
+                                    None => "Problèmes du projet".to_owned(),
                                 },
                                 cx,
                             ))

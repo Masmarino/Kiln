@@ -150,7 +150,7 @@ impl Docker {
             .py_1()
             .gap_2()
             .items_center()
-            .bg(cx.theme().list_active)
+            .bg(crate::widgets::lit(cx))
             .child(icon("layers").small().text_color(cx.theme().primary))
             .child(
                 div()
@@ -429,10 +429,10 @@ impl Render for Docker {
                         .border_b_1()
                         .border_color(cx.theme().border)
                         .child(div().w(px(8.)).flex_shrink_0())
-                        .child(title("CONTENEUR").w(px(220.)))
-                        .child(title("IMAGE").w(px(220.)))
-                        .child(title("ÉTAT").w(px(170.)))
-                        .child(title("PORTS").flex_1()),
+                        .child(title("Conteneur").w(px(220.)))
+                        .child(title("Image").w(px(220.)))
+                        .child(title("État").w(px(170.)))
+                        .child(title("Ports").flex_1()),
                 )
             })
             .child(

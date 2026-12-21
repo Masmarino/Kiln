@@ -664,10 +664,13 @@ impl CommitView {
         };
         h_flex()
             .id(("change", ix))
+            .mx_1p5()
             .px_2()
-            .py_1()
+            .h(px(30.))
             .gap_2()
-            .when(ix == self.selected, |d| d.bg(cx.theme().accent))
+            .rounded(px(7.))
+            .text_sm()
+            .when(ix == self.selected, |d| d.bg(crate::widgets::lit(cx)))
             .child(
                 Checkbox::new(("include", ix))
                     .checked(!self.excluded.contains(&file.path))
@@ -681,7 +684,13 @@ impl CommitView {
                         cx.notify();
                     })),
             )
-            .child(div().text_color(color).child(name.to_owned()))
+            .child(crate::appearance::file_badge(name, cx))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_color(color)
+                    .child(name.to_owned()),
+            )
             .child(
                 div()
                     .min_w_0()
@@ -778,7 +787,7 @@ impl CommitView {
             .h(px(ROW))
             .pr_2()
             .gap_1()
-            .when(ix == self.selected, |d| d.bg(cx.theme().accent))
+            .when(ix == self.selected, |d| d.bg(crate::widgets::lit(cx)))
             .child(lanes(row, self.graph_lanes, cx))
             .child(
                 v_flex()
@@ -930,8 +939,7 @@ impl Render for CommitView {
         let list = v_flex()
             .w(px(360.))
             .h_full()
-            .border_r_1()
-            .border_color(cx.theme().border)
+
             .child(
                 h_flex()
                     .px_2()
@@ -1175,7 +1183,11 @@ impl Render for CommitView {
                                 } else if self.merging {
                                     "Valider la fusion".to_owned()
                                 } else {
-                                    format!("Commit de {count} fichier(s)")
+                                    match count {
+                                        0 => "Commit".to_owned(),
+                                        1 => "Commit de 1 fichier".to_owned(),
+                                        n => format!("Commit de {n} fichiers"),
+                                    }
                                 })
                                 .disabled(
                                     (count == 0 && !self.merging && !self.amending)
@@ -1186,20 +1198,14 @@ impl Render for CommitView {
                                 ),
                         )
                         .child(
-                            Button::new("stash-selection")
-                                .label("Mettre de côté")
-                                .ghost()
-                                .icon(crate::appearance::icon("archive"))
-                                .tooltip(
-                                    "Met de côté les fichiers et blocs cochés, le message sert de nom",
-                                )
-                                .disabled(count == 0 || self.merging || self.committing)
-                                .on_click(cx.listener(|this, _, _, cx| this.stash_selection(cx))),
-                        )
+                            h_flex()
+                                .gap_2()
                         .child(
                             Button::new("commit-push")
                                 .label("Commit et envoyer")
-                                .ghost()
+                                .outline()
+                                .small()
+                                .flex_1()
                                 .disabled(
                                     (count == 0 && !self.merging && !self.amending)
                                         || self.committing,
@@ -1207,17 +1213,43 @@ impl Render for CommitView {
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.commit_then(true, window, cx)
                                 })),
+                        )
+                        .child(
+                            Button::new("stash-selection")
+                                .label("Mettre de côté")
+                                .outline()
+                                .small()
+                                .flex_1()
+                                .icon(crate::appearance::icon("archive"))
+                                .tooltip(
+                                    "Met de côté les fichiers et blocs cochés, le message sert de nom",
+                                )
+                                .disabled(count == 0 || self.merging || self.committing)
+                                .on_click(cx.listener(|this, _, _, cx| this.stash_selection(cx))),
+                        )
                         ),
                 )
             });
-        h_flex().size_full().child(list).child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .items_stretch()
-                .children(self.render_hunks(cx))
-                .child(Diff::new(&self.diff).w_full().flex_1().min_h_0()),
-        )
+        let changes = v_flex()
+            .size_full()
+            .items_stretch()
+            .children(self.render_hunks(cx))
+            .child(Diff::new(&self.diff).w_full().flex_1().min_h_0());
+        h_flex()
+            .size_full()
+            .gap(px(6.))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .h_full()
+                    .child(crate::widgets::island(cx.theme().sidebar, cx).child(list)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(crate::widgets::island(cx.theme().background, cx).child(changes)),
+            )
     }
 }

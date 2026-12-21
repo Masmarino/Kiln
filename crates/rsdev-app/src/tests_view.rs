@@ -165,7 +165,7 @@ impl Tests {
             .gap_1p5()
             .rounded_md()
             .hover(|d| d.bg(cx.theme().accent))
-            .when(self.selected == Some(ix), |d| d.bg(cx.theme().list_active))
+            .when(self.selected == Some(ix), |d| d.bg(crate::widgets::lit(cx)))
             .child(glyph(test.status, cx).small())
             .child(div().flex_1().truncate().child(name.to_owned()))
             .child(
@@ -310,7 +310,7 @@ impl Render for Tests {
             .overflow_scroll()
             .px_3()
             .py_1()
-            .font_family("Menlo")
+            .font_family(crate::appearance::MONO)
             .text_xs()
             .children(output.into_iter().enumerate().map(|(ix, line)| {
                 let target = task::location(&line).and_then(|(path, row, column)| {

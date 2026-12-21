@@ -188,8 +188,12 @@ impl Workspace {
         self.refresh_tree(cx);
         if let Some(id) = path.to_str() {
             let item = TreeItem::new(SharedString::from(id.to_owned()), "");
-            self.tree
-                .update(cx, |tree, cx| tree.set_selected_item(Some(&item), cx));
+            self.tree.update(cx, |tree, cx| {
+                tree.set_selected_item(Some(&item), cx);
+                if let Some(ix) = tree.selected_index() {
+                    tree.scroll_to_item(ix, ScrollStrategy::Center);
+                }
+            });
         }
     }
 

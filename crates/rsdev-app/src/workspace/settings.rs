@@ -5,8 +5,8 @@ use std::sync::atomic::Ordering;
 use lsp_types::TextEdit;
 use rsdev_core::lsp::edit;
 
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::TabSize;
+use gpui_kit::component::switch::Switch;
 use rsdev_core::settings::{self, Category, Kind, Setting, Value};
 
 use super::{viewers::Viewer, *};
@@ -25,9 +25,12 @@ impl Workspace {
         settings::copy(&saved, &mut self.state);
     }
 
-    pub(super) fn show_settings(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_settings();
         self.viewer = Some(Viewer::Settings);
+        // On tape tout de suite ce qu'on cherche, et Échap referme.
+        self.settings_search
+            .update(cx, |search, cx| search.focus(window, cx));
         cx.notify();
     }
 
@@ -50,10 +53,6 @@ impl Workspace {
             .flex_shrink_0()
             .gap_1()
             .children(Category::ALL.iter().map(|&category| {
-                let count = settings::all()
-                    .iter()
-                    .filter(|s| s.category == category)
-                    .count();
                 let selected = !searching && self.settings_category == category;
                 h_flex()
                     .id(("settings-category", category as usize))
@@ -62,10 +61,9 @@ impl Workspace {
                     .gap_2()
                     .rounded_md()
                     .cursor_pointer()
-                    .justify_between()
                     .text_sm()
                     .when(selected, |d| {
-                        d.bg(cx.theme().list_active)
+                        d.bg(crate::widgets::lit(cx))
                             .text_color(cx.theme().foreground)
                             .font_weight(FontWeight::SEMIBOLD)
                     })
@@ -73,8 +71,18 @@ impl Workspace {
                         d.text_color(cx.theme().muted_foreground)
                             .hover(|d| d.bg(cx.theme().list_hover))
                     })
+                    .child(
+                        crate::appearance::icon(match category {
+                            Category::Appearance => "palette",
+                            Category::Editor => "text-cursor-input",
+                            Category::Performance => "gauge",
+                            Category::Quality => "wand-sparkles",
+                            Category::Security => "shield-check",
+                        })
+                        .small()
+                        .when(selected, |d| d.text_color(cx.theme().primary)),
+                    )
                     .child(category.label())
-                    .child(div().text_xs().child(count.to_string()))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.settings_category = category;
                         this.settings_search
@@ -83,7 +91,7 @@ impl Workspace {
                     }))
             }))
             .child(
-                div().pt_4().child(
+                h_flex().pt_4().child(
                     Button::new("settings-reset")
                         .label("Rétablir par défaut")
                         .ghost()
@@ -163,6 +171,11 @@ impl Workspace {
         };
         v_flex()
             .size_full()
+            .capture_action(cx.listener(
+                |this, _: &gpui_kit::component::input::Escape, window, cx| {
+                    this.close_viewer(window, cx)
+                },
+            ))
             .items_center()
             .pt_8()
             .px_6()
@@ -245,7 +258,7 @@ impl Workspace {
         let id = setting.id;
         let current = settings::get(&self.state, id);
         match (setting.kind, current) {
-            (Kind::Toggle, Some(Value::Bool(on))) => Checkbox::new(("setting-toggle", ix))
+            (Kind::Toggle, Some(Value::Bool(on))) => Switch::new(("setting-toggle", ix))
                 .checked(on)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.change_setting(id, Value::Bool(!on), window, cx)
@@ -268,8 +281,8 @@ impl Workspace {
                         .cursor_pointer()
                         .text_xs()
                         .when(selected, |d| {
-                            d.bg(cx.theme().primary)
-                                .text_color(cx.theme().primary_foreground)
+                            d.bg(crate::widgets::lit(cx))
+                                .text_color(cx.theme().primary)
                                 .font_weight(FontWeight::SEMIBOLD)
                         })
                         .when(!selected, |d| {

@@ -465,7 +465,7 @@ impl Services {
             .rounded_md()
             .hover(|d| d.bg(cx.theme().accent))
             .when(self.model.read(cx).selected == Some(id), |d| {
-                d.bg(cx.theme().list_active)
+                d.bg(crate::widgets::lit(cx))
             })
             .child(div().size(px(9.)).flex_shrink_0().rounded_full().bg(color))
             .child(
@@ -569,7 +569,7 @@ impl Services {
         })
         .track_scroll(&self.scroll)
         .flex_1()
-        .font_family("Menlo")
+        .font_family(crate::appearance::MONO)
         .text_xs();
         v_flex()
             .size_full()

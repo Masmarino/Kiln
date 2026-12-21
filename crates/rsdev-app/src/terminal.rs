@@ -20,7 +20,7 @@ const COPY: &str = if cfg!(target_os = "macos") {
 } else {
     "ctrl-shift-c"
 };
-const FONT: &str = "Menlo";
+const FONT: &str = crate::appearance::MONO;
 const FONT_SIZE: f32 = 12.;
 const LINE_HEIGHT: f32 = 16.;
 const PADDING: f32 = 8.;
@@ -189,7 +189,7 @@ impl Render for TerminalView {
         .absolute()
         .size_full();
 
-        let (cursor, background) = (cx.theme().foreground, cx.theme().background);
+        let (cursor, background) = (cx.theme().foreground, cx.theme().sidebar);
         let lines: Vec<_> = self
             .terminal
             .screen()

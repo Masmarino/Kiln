@@ -16,6 +16,8 @@ use rsdev_core::search;
 use rsdev_core::search::fold;
 
 const LIMIT: usize = 200;
+/// La hauteur d'une ligne de résultat.
+const ROW: f32 = 30.;
 const NEW_BRANCH: &str = "créer la branche";
 
 #[derive(Clone, Copy, PartialEq)]
@@ -713,6 +715,82 @@ impl Palette {
     }
 }
 
+impl Palette {
+    /// L'icône d'une ligne : le sujet de l'action, ou le type du fichier.
+    fn glyph(&self, row: &Row, selected: bool, cx: &App) -> Option<AnyElement> {
+        let icon = |name| {
+            crate::appearance::icon(name).text_color(if selected {
+                cx.theme().primary
+            } else {
+                cx.theme().muted_foreground
+            })
+        };
+        if row.command.is_some() {
+            return Some(icon(command_glyph(&row.title)).into_any_element());
+        }
+        match self.mode {
+            Mode::Files | Mode::Commands | Mode::Recent => {
+                Some(crate::appearance::file_badge(&row.title, cx))
+            }
+            Mode::Branches | Mode::Merge | Mode::Rebase => {
+                Some(icon("git-branch").into_any_element())
+            }
+            Mode::Run => Some(icon("play").into_any_element()),
+            Mode::Connect => Some(icon("database").into_any_element()),
+            Mode::History => Some(icon("clock-arrow-left").into_any_element()),
+            _ => None,
+        }
+    }
+}
+
+/// L'icône d'une action, d'après le sujet que son nom annonce.
+fn command_glyph(name: &str) -> &'static str {
+    const SUBJECTS: [(&str, &str); 38] = [
+        ("Git", "git-branch"),
+        ("Commit", "git-commit-horizontal"),
+        ("Branches", "git-branch"),
+        ("Dépôts", "git-fork"),
+        ("Pull requests", "git-pull-request"),
+        ("SSH", "globe"),
+        ("Sécurité", "shield-check"),
+        ("Qualité", "wand-sparkles"),
+        ("Assistant", "sparkles"),
+        ("Greffons", "puzzle"),
+        ("Base de données", "database"),
+        ("Conteneurs", "container"),
+        ("Pods", "ship-wheel"),
+        ("Panneau", "panel-bottom"),
+        ("Terminal", "square-terminal"),
+        ("Réglages", "settings"),
+        ("Thème", "sun-moon"),
+        ("Chercher", "search"),
+        ("Aller", "arrow-right"),
+        ("Ouvrir", "folder-open"),
+        ("Lancer", "play"),
+        ("Point d'arrêt", "circle-dot"),
+        ("Débogu", "bug"),
+        ("Couverture", "flask-conical"),
+        ("Enregistre", "save"),
+        ("Tout enregistrer", "save"),
+        ("Nouveau", "file-plus"),
+        ("Renommer", "pencil"),
+        ("Fermer", "x"),
+        ("Rouvrir", "clock-arrow-left"),
+        ("Fichiers récents", "clock-arrow-left"),
+        ("Historique", "clock-arrow-left"),
+        ("Remplacer", "replace"),
+        ("Structure", "list-tree"),
+        ("Scinder", "columns-2"),
+        ("Problème", "circle-alert"),
+        ("Formater", "wand-sparkles"),
+        ("Reformater", "wand-sparkles"),
+    ];
+    SUBJECTS
+        .iter()
+        .find(|(subject, _)| name.starts_with(subject))
+        .map_or("chevron-right", |(_, glyph)| glyph)
+}
+
 impl Render for Palette {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let list = uniform_list(
@@ -726,18 +804,30 @@ impl Render for Palette {
                             h_flex()
                                 .id(ix)
                                 .w_full()
-                                .h(px(28.))
-                                .px_3()
-                                .gap_3()
-                                .justify_between()
-                                .when(ix == this.selected, |d| d.bg(cx.theme().accent))
+                                .h(px(ROW))
+                                .px_2()
+                                .gap_2p5()
+                                .rounded(px(6.))
+                                .cursor_pointer()
+                                .text_sm()
+                                .when(ix == this.selected, |d| d.bg(crate::widgets::lit(cx)))
+                                .when(ix != this.selected, |d| {
+                                    d.hover(|d| d.bg(cx.theme().accent.opacity(0.6)))
+                                })
+                                .children(this.glyph(row, ix == this.selected, cx))
                                 .child(div().flex_1().min_w_0().truncate().child(row.title.clone()))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(row.detail.clone()),
-                                )
+                                .children(if row.command.is_some() {
+                                    crate::widgets::keycap(row.detail.clone(), cx)
+                                } else {
+                                    Some(
+                                        div()
+                                            .max_w(px(320.))
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(row.detail.clone()),
+                                    )
+                                })
                                 .on_click(cx.listener(move |this, _, _, cx| this.confirm(ix, cx))),
                         )
                     })
@@ -745,14 +835,14 @@ impl Render for Palette {
             }),
         )
         .track_scroll(&self.scroll)
-        .h(px(28. * self.rows.len().min(14) as f32));
+        .h(px(ROW * self.rows.len().min(14) as f32));
 
         v_flex()
             .occlude()
-            .w(px(720.))
-            .p_2()
-            .gap_2()
-            .rounded_lg()
+            .w(px(680.))
+            .p_1p5()
+            .gap_1()
+            .rounded(px(12.))
             .border_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().popover)
@@ -761,7 +851,23 @@ impl Render for Palette {
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.select(1, cx)))
             .capture_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(PaletteEvent::Dismiss)))
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(PaletteEvent::Dismiss)))
-            .child(Input::new(&self.input))
+            .child(
+                h_flex()
+                    .h(px(38.))
+                    .px_2()
+                    .gap_1()
+                    .child(
+                        crate::appearance::icon("search").text_color(cx.theme().muted_foreground),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(Input::new(&self.input).appearance(false)),
+                    ),
+            )
+            .when(!self.rows.is_empty(), |d| {
+                d.child(div().h(px(1.)).mx(px(-6.)).bg(cx.theme().border))
+            })
             .child(list)
     }
 }

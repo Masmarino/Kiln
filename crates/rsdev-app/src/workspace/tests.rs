@@ -61,6 +61,26 @@ fn closing_a_modified_tab_asks_first(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn settings_close_with_escape_and_leave_panels_usable(cx: &mut TestAppContext) {
+    let (_dir, root) = project();
+    let (workspace, cx) = open(cx, &root);
+    workspace.update_in(cx, |this, window, cx| this.show_settings(window, cx));
+    cx.run_until_parked();
+    workspace.update(cx, |this, cx| this.toggle_panel(super::Panel::Problems, cx));
+    cx.run_until_parked();
+    workspace.read_with(cx, |this, _| {
+        assert!(
+            this.viewer.is_some(),
+            "un panneau ne ferme pas les réglages"
+        );
+        assert!(this.panel == Some(super::Panel::Problems));
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    workspace.read_with(cx, |this, _| assert!(this.viewer.is_none()));
+}
+
+#[gpui_kit::test]
 fn clicking_a_file_in_the_tree_opens_it_even_twice(cx: &mut TestAppContext) {
     let (_dir, root) = project();
     let (workspace, cx) = open(cx, &root);

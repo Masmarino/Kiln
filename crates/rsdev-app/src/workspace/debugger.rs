@@ -694,7 +694,7 @@ impl Workspace {
                         .px_2()
                         .py_0p5()
                         .rounded_full()
-                        .bg(cx.theme().list_active)
+                        .bg(crate::widgets::lit(cx))
                         .text_xs()
                         .text_color(if stopped {
                             cx.theme().warning

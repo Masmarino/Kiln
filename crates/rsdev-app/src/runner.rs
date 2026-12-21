@@ -195,7 +195,7 @@ impl Render for Runner {
         )
         .track_scroll(&self.scroll)
         .flex_1()
-        .font_family("Menlo")
+        .font_family(crate::appearance::MONO)
         .text_xs();
 
         v_flex().size_full().child(toolbar).child(output)

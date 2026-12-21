@@ -104,7 +104,7 @@ const SETTINGS: &[Setting] = &[
         "theme",
         Appearance,
         "Thème",
-        "Sombre « Braise », clair « Papier », ou celui du système",
+        "Sombre « Nuit », clair « Jour », ou celui du système",
         Kind::Choice(THEMES),
         "couleurs mode dark light"
     ),

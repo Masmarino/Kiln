@@ -257,7 +257,7 @@ le plus proche du fichier (`cargo run`, `go run`, `gradle build`…) sont propos
 - **Réglages (⌘,)** : quatre catégories (Apparence, Éditeur, Qualité du code, Sécurité) et une recherche qui ignore
   les accents et accepte plusieurs mots (« retour ligne », « eslint pause »). Chaque réglage s'applique tout de suite,
   même aux éditeurs déjà ouverts, et s'enregistre pour toutes les fenêtres.
-  - *Apparence* : thème sombre « Braise », clair « Papier » ou celui du système (suivi en direct), police du code,
+  - *Apparence* : thème sombre « Nuit », clair « Jour » ou celui du système (suivi en direct), police du code,
     taille du code et de l'interface, types inférés.
   - *Éditeur* : largeur d'indentation (2, 4, 8) ou tabulations, retour à la ligne automatique, numéros de ligne,
     guides d'indentation, repli du code, espaces visibles, enregistrement automatique.
@@ -267,6 +267,16 @@ le plus proche du fichier (`cargo run`, `go run`, `gradle build`…) sont propos
   - « Rétablir par défaut » remet les réglages à leur valeur d'origine sans toucher aux projets ni aux onglets.
   - La liste des réglages est déclarée dans `rsdev-core/src/settings.rs` : en ajouter un l'affiche, le rend
     cherchable et l'enregistre.
+  - Échap referme les réglages ; les panneaux du bas s'ouvrent aussi pendant qu'ils sont affichés.
+- **Couleurs** : « Nuit » et « Jour » viennent du logo. Le cyan est réservé à ce qui est actif (onglet, panneau, ligne
+  choisie) ; dans le code, les tons chauds marquent les valeurs (chaînes, nombres). Tout est dans
+  `crates/rsdev-app/themes/rsdev.json`, avec un contraste d'au moins 4,5 pour les textes.
+- **Fenêtre** : chaque zone (projet, éditeur, panneau du bas, commit) est un îlot ; on les redimensionne par l'espace qui
+  les sépare. Le chemin du fichier est dans la barre d'état tant qu'aucun message ne l'occupe. À côté de ▶, le nom de la
+  commande qui partira : un clic en choisit une autre.
+- **Police du code** : IBM Plex Mono, livrée avec Kiln (`assets/polices`, licence OFL), donc la même sur Mac, Windows et
+  Linux ; une autre se choisit dans les réglages.
+- **Arbre** : le fichier ouvert y est surligné, et la cible de l'en-tête déplie les dossiers jusqu'à lui.
 - **Menus** : Kiln, Fichier, Édition, Affichage, Naviguer, Code, Git, Sécurité, Exécuter. Les actions rares (rebase,
   stash, étiquettes, bisect, arbres de travail…) sont dans des sous-menus ; les raccourcis s'affichent à côté.
 

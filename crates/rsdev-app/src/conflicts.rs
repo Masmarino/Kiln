@@ -421,7 +421,7 @@ impl ConflictView {
         v_flex()
             .px_3()
             .py_1()
-            .font_family("Menlo")
+            .font_family(crate::appearance::MONO)
             .text_xs()
             .text_color(cx.theme().muted_foreground)
             .child(code(head))
@@ -466,7 +466,7 @@ impl ConflictView {
                     .px_2()
                     .py_1()
                     .bg(color.opacity(0.08))
-                    .font_family("Menlo")
+                    .font_family(crate::appearance::MONO)
                     .text_xs()
                     .children(if text.is_empty() {
                         vec![

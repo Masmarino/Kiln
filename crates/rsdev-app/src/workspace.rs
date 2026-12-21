@@ -1418,7 +1418,8 @@ impl Workspace {
         self.viewer = None;
         let tab = &self.tabs[ix];
         self.active = ix;
-        self.status = tab.document.path().display().to_string().into();
+        // Le fil d'Ariane donne déjà le chemin : la barre d'état reste libre pour les messages.
+        self.status = "".into();
         tab.editor.update(cx, |editor, cx| editor.focus(window, cx));
         self.recent_files.retain(|p| p != &path);
         self.recent_files.insert(0, path.clone());
@@ -2028,7 +2029,9 @@ impl Workspace {
                 this.show_palette(Palette::path, (Mode::Scratch, "rs".into()), window, cx)
             }))
             .on_action(cx.listener(|this, _: &ToggleAutosave, _, cx| this.toggle_autosave(cx)))
-            .on_action(cx.listener(|this, _: &ShowSettings, _, cx| this.show_settings(cx)))
+            .on_action(
+                cx.listener(|this, _: &ShowSettings, window, cx| this.show_settings(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &ShowParameters, _, cx| this.ask_signature(cx)))
             .on_action(cx.listener(|this, _: &CloseOtherTabs, window, cx| {
                 this.close_others(true, window, cx)

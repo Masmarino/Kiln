@@ -955,7 +955,7 @@ impl Render for Security {
                         .gap_2()
                         .rounded_md()
                         .hover(|d| d.bg(cx.theme().accent))
-                        .when(self.selected == Some(ix), |d| d.bg(cx.theme().list_active))
+                        .when(self.selected == Some(ix), |d| d.bg(crate::widgets::lit(cx)))
                         .child(
                             div()
                                 .size(px(8.))

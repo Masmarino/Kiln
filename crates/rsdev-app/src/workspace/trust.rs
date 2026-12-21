@@ -96,14 +96,25 @@ impl Workspace {
         Some(
             h_flex()
                 .flex_shrink_0()
-                .min_h(px(34.))
+                .min_h(px(40.))
+                .mx(px(8.))
+                .mb(px(6.))
                 .px_3()
+                .rounded(px(10.))
                 .gap_2()
                 .items_center()
-                .bg(cx.theme().warning.opacity(0.18))
-                .border_b_1()
-                .border_color(cx.theme().warning.opacity(0.4))
+                // En clair, l'ocre du thème posé en voile sur le châssis bleu donne du beige : un ambre franc, donc.
+                .bg(if cx.theme().is_dark() {
+                    cx.theme().sidebar
+                } else {
+                    rgb(0xFBEBC8).into()
+                })
+                .border_1()
+                .border_color(cx.theme().warning.opacity(0.25))
                 .text_sm()
+                .child(
+                    crate::appearance::icon("shield-alert").text_color(cx.theme().warning),
+                )
                 .child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
@@ -120,14 +131,14 @@ impl Workspace {
                     Button::new("trust-project")
                         .label("Faire confiance")
                         .tooltip("Ces outils exécutent du code du projet : n'acceptez que si vous en connaissez la source")
-                        .xsmall()
+                        .small()
                         .primary()
                         .on_click(cx.listener(|this, _, _, cx| this.set_trust(true, cx))),
                 )
                 .child(
                     Button::new("trust-later")
                         .label("Pas maintenant")
-                        .xsmall()
+                        .small()
                         .ghost()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.trust_hidden = true;
