@@ -328,6 +328,27 @@ const MAC: &[Tool] = &[
         commands: &["brew install --cask dotnet-sdk"],
     },
     Tool {
+        id: "csharp-ls",
+        label: "Serveur C# (csharp-ls)",
+        purpose: "Complétion et erreurs du C#",
+        probes: &[Program("csharp-ls")],
+        needs: &["dotnet"],
+        commands: &[
+            r#"case "$(dotnet --version)" in 8.*) dotnet tool install --global csharp-ls --version 0.16.0 ;; 9.*) dotnet tool install --global csharp-ls --version 0.20.0 ;; 10.*) dotnet tool install --global csharp-ls --version 0.25.0 ;; *) dotnet tool install --global csharp-ls ;; esac"#,
+        ],
+    },
+    Tool {
+        id: "phpactor",
+        label: "PHP et phpactor",
+        purpose: "Complétion et erreurs du PHP",
+        probes: &[Program("phpactor")],
+        needs: &["brew"],
+        commands: &[
+            r#"brew install php"#,
+            r#"mkdir -p "$HOME/.local/bin" && curl -fL -o "$HOME/.local/bin/phpactor" https://github.com/phpactor/phpactor/releases/latest/download/phpactor.phar && chmod +x "$HOME/.local/bin/phpactor""#,
+        ],
+    },
+    Tool {
         id: "maven",
         label: "Maven et Gradle",
         purpose: "Construire les projets Java et Kotlin sans « wrapper »",

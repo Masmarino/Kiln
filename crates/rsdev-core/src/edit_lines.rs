@@ -25,11 +25,18 @@ fn block(text: &str, selection: &Range<usize>) -> Range<usize> {
 
 /// Ce qui ouvre et ferme un commentaire de ligne pour ce fichier.
 pub fn comment_marks(path: &Path) -> Option<(&'static str, &'static str)> {
+    if matches!(
+        crate::language::language_for(path),
+        "dockerfile" | "make" | "cmake" | "ruby" | "elixir" | "graphql"
+    ) {
+        return Some(("#", ""));
+    }
     let name = path.file_name()?.to_str()?;
     let extension = path.extension().and_then(|e| e.to_str()).unwrap_or(name);
     Some(match extension {
         "rs" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "java" | "kt" | "go" | "c" | "h"
-        | "cpp" | "hpp" | "cc" | "swift" | "scss" | "less" | "proto" => ("//", ""),
+        | "cpp" | "hpp" | "cc" | "swift" | "scss" | "less" | "proto" | "php" | "cs" | "zig"
+        | "scala" => ("//", ""),
         "py" | "sh" | "zsh" | "bash" | "toml" | "yaml" | "yml" | "rb" | "Makefile"
         | "Dockerfile" | "env" | "properties" | ".gitignore" | ".env" => ("#", ""),
         "sql" | "lua" => ("--", ""),

@@ -55,6 +55,16 @@ impl Effort {
         }
     }
 
+    /// Sur batterie, l'effort passe à `Eco` si la personne le veut ; `RSDEV_EFFORT` l'emporte toujours.
+    pub fn on_power(self, eco_on_battery: bool, on_battery: bool) -> Self {
+        let forced = std::env::var("RSDEV_EFFORT").is_ok_and(|id| !id.is_empty());
+        if eco_on_battery && on_battery && !forced {
+            Effort::Eco
+        } else {
+            self
+        }
+    }
+
     pub fn priority(self) -> Priority {
         match self {
             Effort::Normal => Priority::Normal,
@@ -186,6 +196,17 @@ pub fn cores() -> usize {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn battery_switches_to_eco_only_when_wanted() {
+        use super::Effort;
+        if std::env::var_os("RSDEV_EFFORT").is_some() {
+            return;
+        }
+        assert_eq!(Effort::Normal.on_power(true, true), Effort::Eco);
+        assert_eq!(Effort::Normal.on_power(false, true), Effort::Normal);
+        assert_eq!(Effort::Balanced.on_power(true, false), Effort::Balanced);
+    }
+
     use super::*;
 
     fn none(_: &str) -> Option<String> {

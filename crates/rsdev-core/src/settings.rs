@@ -151,6 +151,14 @@ const SETTINGS: &[Setting] = &[
         "inlay hints"
     ),
     setting!(
+        "eco_on_battery",
+        Performance,
+        "Économe sur batterie",
+        "Les serveurs démarrés sur batterie prennent l'effort « Économe ». Au prochain démarrage de chaque serveur",
+        Kind::Toggle,
+        "batterie autonomie énergie portable"
+    ),
+    setting!(
         "server_effort",
         Performance,
         "Effort des serveurs de langage",
@@ -558,6 +566,7 @@ pub fn get(state: &State, id: &str) -> Option<Value> {
         "ui_size" => Value::Number(state.ui_font_size.map_or(13, |s| s.round() as i64)),
         "hints" => Value::Bool(!state.hide_hints),
         "server_effort" => Value::Text(state.server_effort.clone()),
+        "eco_on_battery" => Value::Bool(state.eco_on_battery),
         id if limit_key(id).is_some() => {
             let key = limit_key(id)?;
             Value::Number(i64::from(
@@ -605,6 +614,7 @@ pub fn set(state: &mut State, id: &str, value: Value) -> Result<(), String> {
         ("ui_size", Value::Number(n)) => state.ui_font_size = Some(clamp(setting, n) as f32),
         ("hints", Value::Bool(b)) => state.hide_hints = !b,
         ("server_effort", Value::Text(t)) => state.server_effort = t,
+        ("eco_on_battery", Value::Bool(b)) => state.eco_on_battery = b,
         (id, Value::Number(n)) if limit_key(id).is_some() => {
             let key = limit_key(id).ok_or_else(|| format!("réglage inconnu : {id}"))?;
             match clamp(setting, n) as u32 {
@@ -643,6 +653,7 @@ pub fn copy(from: &State, to: &mut State) {
     to.ui_font_size = from.ui_font_size;
     to.hide_hints = from.hide_hints;
     to.server_effort.clone_from(&from.server_effort);
+    to.eco_on_battery = from.eco_on_battery;
     to.server_limits.clone_from(&from.server_limits);
     to.tab_size = from.tab_size;
     to.hard_tabs = from.hard_tabs;

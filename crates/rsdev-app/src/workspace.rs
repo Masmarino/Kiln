@@ -279,7 +279,8 @@ actions!(
         FindText,
         RunFirst,
         TogglePanel,
-        ToggleTerminal
+        ToggleTerminal,
+        ToggleFocusMode
     ]
 );
 
@@ -380,6 +381,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(key("ctrl-alt-r"), ChooseTask, Some(CONTEXT)),
         KeyBinding::new(key("cmd-alt-enter"), SendRequest, Some(CONTEXT)),
         KeyBinding::new(key("cmd-j"), TogglePanel, Some(CONTEXT)),
+        KeyBinding::new(key("cmd-shift-f12"), ToggleFocusMode, Some(CONTEXT)),
         KeyBinding::new(key("alt-f12"), ToggleTerminal, Some(CONTEXT)),
         KeyBinding::new(key("ctrl-`"), ToggleTerminal, Some(CONTEXT)),
     ]);
@@ -458,6 +460,7 @@ fn menus() -> Vec<Menu> {
             a("Sortie", TogglePanel),
             a("Terminal", ToggleTerminal),
             a("Problèmes", ToggleProblems),
+            a("Mode concentration", ToggleFocusMode),
             MenuItem::separator(),
             a("Commit et historique", ToggleCommit),
             a("Dépôts des projets ouverts", ShowRepositories),
@@ -678,6 +681,8 @@ enum Pending {
 }
 
 /// Le serveur de langage Rust du projet ouvert.
+type ServerKey = (&'static str, PathBuf);
+
 struct Server {
     spec: &'static lsp::Spec,
     client: Arc<Client>,
@@ -756,6 +761,10 @@ pub struct Workspace {
     history: navigate::History,
     /// Le panneau Projet est visible.
     sidebar: bool,
+    /// Mode concentration : le code seul (et la barre de titre), sans bandes d'outils, panneaux ni barre d'état.
+    zen: bool,
+    /// Le panneau qui était ouvert en entrant en concentration, rendu en sortant.
+    zen_panel: Option<Panel>,
     state: State,
     /// Où écrire `state` ; absent dans les tests.
     store: Option<PathBuf>,
@@ -812,6 +821,9 @@ pub struct Workspace {
     lint_dirty: HashSet<PathBuf>,
     /// L'attente après la dernière frappe, avant d'analyser.
     lint_timer: Option<gpui_kit::Task<()>>,
+    /// Ce que Kiln et ses programmes prennent, relevé toutes les quelques secondes pour la barre d'état.
+    usage: rsdev_core::system::Usage,
+    _usage_timer: gpui_kit::Task<()>,
     replace: Entity<Replace>,
     repositories: Entity<Repositories>,
     docker: Entity<Docker>,
@@ -833,7 +845,8 @@ pub struct Workspace {
     terminals: Vec<Entity<TerminalView>>,
     active_terminal: usize,
     /// Un serveur par langage rencontré, par nom.
-    servers: HashMap<&'static str, Server>,
+    /// Un serveur par nom et par dossier de projet : deux projets Rust d'un monorepo ont chacun le leur.
+    servers: HashMap<ServerKey, Server>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -983,6 +996,8 @@ impl Workspace {
             focus,
             history: Default::default(),
             sidebar: true,
+            zen: false,
+            zen_panel: None,
             state: State::default(),
             store: None,
             recent_files: Vec::new(),
@@ -1022,6 +1037,8 @@ impl Workspace {
             lint_running: HashSet::new(),
             lint_dirty: HashSet::new(),
             lint_timer: None,
+            usage: Default::default(),
+            _usage_timer: Self::watch_usage(cx),
             replace,
             repositories,
             docker,
@@ -1827,6 +1844,16 @@ impl Workspace {
                 }),
             )
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
+            .on_action(cx.listener(|this, _: &ToggleFocusMode, window, cx| {
+                this.zen = !this.zen;
+                if this.zen {
+                    this.zen_panel = this.panel.take();
+                } else if this.panel.is_none() {
+                    this.panel = this.zen_panel.take();
+                }
+                this.focus_editor(window, cx);
+                cx.notify();
+            }))
             .on_action(
                 cx.listener(|this, _: &NewFromTemplate, window, cx| {
                     this.choose_template(window, cx)

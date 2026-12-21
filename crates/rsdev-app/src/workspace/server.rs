@@ -5,10 +5,21 @@ use super::*;
 impl Workspace {
     // — Serveur de langage —
 
+    /// La clé du serveur chargé d'un fichier, s'il a été lancé.
+    fn server_key(&self, path: &Path) -> Option<ServerKey> {
+        let (spec, _) = lsp::server_for(path)?;
+        let roots = self
+            .servers
+            .keys()
+            .filter(|(name, _)| *name == spec.name)
+            .map(|(_, root)| root.as_path());
+        let root = rsdev_core::lsp::serving_root(roots, path)?.to_path_buf();
+        Some((spec.name, root))
+    }
+
     /// Le serveur chargé d'un fichier, s'il a été lancé.
     pub(super) fn server_for(&self, path: &Path) -> Option<&Server> {
-        let (spec, _) = lsp::server_for(path)?;
-        self.servers.get(spec.name)
+        self.servers.get(&self.server_key(path)?)
     }
 
     /// Lance le serveur du fichier d'un onglet au premier besoin.
@@ -19,9 +30,6 @@ impl Workspace {
         let Some((spec, _)) = lsp::server_for(tab.document.path()) else {
             return;
         };
-        if self.servers.contains_key(spec.name) {
-            return;
-        }
         let file = tab.document.path().to_path_buf();
         // Le serveur travaille dans le dossier du projet, qui peut être un sous-dossier de celui ouvert.
         let root = match spec.marker {
@@ -32,6 +40,10 @@ impl Workspace {
             None => root,
         };
         let name = spec.name;
+        let key: ServerKey = (name, root.clone());
+        if self.servers.contains_key(&key) {
+            return;
+        }
         let Some(program) = spec.find_in(&root) else {
             return self.report(format!("{name} introuvable : {}", spec.install), cx);
         };
@@ -45,13 +57,20 @@ impl Workspace {
                 probes,
             ]);
         }
-        let effort = rsdev_core::lsp::effort::Effort::chosen(&self.state.server_effort);
+        let effort = rsdev_core::lsp::effort::Effort::chosen(&self.state.server_effort).on_power(
+            self.state.eco_on_battery,
+            self.state.eco_on_battery && rsdev_core::system::on_battery(),
+        );
         let cores = rsdev_core::lsp::effort::cores();
         let limits = rsdev_core::settings::limits_for(&self.state, name);
         args.extend(effort.args(name, cores, limits));
-        let environment = effort.environment(name, cores, limits, &|variable| {
+        let mut environment = effort.environment(name, cores, limits, &|variable| {
             std::env::var(variable).ok()
         });
+        environment.extend(lsp::runtime_environment(
+            name,
+            rsdev_core::platform::home().as_deref(),
+        ));
         let (client, mut events) = match Client::spawn_with(
             &program,
             &args.iter().map(String::as_str).collect::<Vec<_>>(),
@@ -90,6 +109,7 @@ impl Workspace {
             _ => json!(null),
         };
         let options = rsdev_core::lsp::effort::merged(options, effort.options(name, cores, limits));
+        let server_key = key.clone();
         let task = cx.spawn(async move |this, cx| {
             let encoding = match server.initialize(&root, options).await {
                 Ok(encoding) => encoding,
@@ -100,14 +120,14 @@ impl Workspace {
                 }
             };
             let ready = this.update(cx, |this, cx| {
-                if let Some(server) = this.servers.get_mut(name) {
+                if let Some(server) = this.servers.get_mut(&server_key) {
                     server.ready = true;
                     server.encoding = encoding;
                     server.activity = None;
                 }
                 for ix in 0..this.tabs.len() {
                     let path = this.tabs[ix].document.path();
-                    if lsp::server_for(path).is_some_and(|(s, _)| s.name == name) {
+                    if this.server_key(path).as_ref() == Some(&server_key) {
                         this.sync_open(ix, cx);
                     }
                 }
@@ -118,7 +138,7 @@ impl Workspace {
             }
             while let Some(event) = events.next().await {
                 if this
-                    .update(cx, |this, cx| this.on_server_event(name, event, cx))
+                    .update(cx, |this, cx| this.on_server_event(&server_key, event, cx))
                     .is_err()
                 {
                     break;
@@ -126,7 +146,7 @@ impl Workspace {
             }
         });
         self.servers.insert(
-            name,
+            key,
             Server {
                 spec,
                 client,
@@ -168,10 +188,10 @@ impl Workspace {
 
     /// Envoie au serveur le texte entier d'un fichier.
     pub(super) fn sync_changed(&mut self, path: &Path, text: &str) {
-        let Some((spec, _)) = lsp::server_for(path) else {
+        let Some(key) = self.server_key(path) else {
             return;
         };
-        if let Some(server) = self.servers.get_mut(spec.name).filter(|s| s.ready) {
+        if let Some(server) = self.servers.get_mut(&key).filter(|s| s.ready) {
             server.version = rsdev_core::lsp::next_version();
             server.client.notify(
                 "textDocument/didChange",
@@ -243,8 +263,9 @@ impl Workspace {
         }
     }
 
-    fn on_server_event(&mut self, name: &str, event: lsp::Event, cx: &mut Context<Self>) {
-        let Some(server) = self.servers.get_mut(name) else {
+    fn on_server_event(&mut self, key: &ServerKey, event: lsp::Event, cx: &mut Context<Self>) {
+        let name = key.0;
+        let Some(server) = self.servers.get_mut(key) else {
             return;
         };
         match event {
@@ -262,6 +283,10 @@ impl Workspace {
                 server.activity = activity;
                 // Tant que le serveur indexe, ses indications de types sont incomplètes.
                 if done {
+                    // csharp-ls ne dit rien d'un fichier ouvert pendant qu'il chargeait le projet : le lui renvoyer.
+                    if name == "csharp-ls" {
+                        self.sync_again(key, cx);
+                    }
                     self.refresh_hints(name, cx);
                     if let Some(tab) = self.tabs.get(self.active) {
                         self.load_outline(tab.document.path().to_path_buf(), cx);
@@ -275,6 +300,22 @@ impl Workspace {
             }
         }
         cx.notify();
+    }
+
+    /// Renvoie à un serveur le texte des fichiers ouverts qu'il sert.
+    fn sync_again(&mut self, key: &ServerKey, cx: &mut Context<Self>) {
+        let open: Vec<(PathBuf, String)> = self
+            .tabs
+            .iter()
+            .filter(|t| self.server_key(t.document.path()).as_ref() == Some(key))
+            .map(|t| {
+                let text = t.editor.read(cx).value().to_string();
+                (t.document.path().to_path_buf(), text)
+            })
+            .collect();
+        for (path, text) in open {
+            self.sync_changed(&path, &text);
+        }
     }
 
     pub(super) fn refresh_hints(&self, name: &str, cx: &mut Context<Self>) {

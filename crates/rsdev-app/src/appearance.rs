@@ -55,6 +55,23 @@ pub fn set_ui_size(size: Option<f32>, cx: &mut App) {
 const DEFAULT_MONO: &str = "Menlo";
 const DEFAULT_UI_SIZE: f32 = 13.;
 
+/// Les grammaires que `gpui-kit` ne fournit pas.
+pub fn register_grammars() {
+    use gpui_kit::component::highlighter::{LanguageConfig, LanguageRegistry};
+    LanguageRegistry::singleton().register(
+        "dockerfile",
+        &LanguageConfig::new(
+            "dockerfile",
+            tree_sitter_containerfile::LANGUAGE.into(),
+            // Les commandes des `RUN` sont colorées comme du shell.
+            vec!["bash".into()],
+            tree_sitter_containerfile::HIGHLIGHTS_QUERY,
+            tree_sitter_containerfile::INJECTIONS_QUERY,
+            "",
+        ),
+    );
+}
+
 /// Une icône Lucide par son nom.
 pub fn icon(name: &str) -> Icon {
     Icon::empty().path(format!("icons/{name}.svg"))
@@ -63,13 +80,20 @@ pub fn icon(name: &str) -> Icon {
 /// L'icône d'un fichier et sa couleur, d'après son nom.
 pub fn file_icon(name: &str, cx: &App) -> Icon {
     let theme = cx.theme();
+    match rsdev_core::language::language_for(std::path::Path::new(name)) {
+        "dockerfile" => return icon("container").text_color(theme.blue),
+        "make" | "cmake" => return icon("file-cog").text_color(theme.green),
+        _ => {}
+    }
     let extension = name.rsplit_once('.').map_or("", |(_, e)| e);
     let (glyph, color) = match extension.to_ascii_lowercase().as_str() {
         "rs" => ("file-code", rgb(0xCF8E6D).into()),
         "ts" | "tsx" => ("file-code", theme.blue),
         "js" | "jsx" | "mjs" => ("file-code", theme.yellow),
         "java" | "kt" => ("file-code", theme.red),
-        "c" | "h" | "cpp" | "hpp" | "go" | "py" | "swift" => ("file-code", theme.cyan),
+        "c" | "h" | "cpp" | "hpp" | "go" | "py" | "swift" | "php" | "cs" | "rb" | "lua" => {
+            ("file-code", theme.cyan)
+        }
         "html" | "css" | "scss" => ("code-xml", theme.magenta),
         "json" | "yml" | "yaml" => ("file-braces", theme.yellow),
         "toml" | "lock" => ("file-cog", theme.muted_foreground),

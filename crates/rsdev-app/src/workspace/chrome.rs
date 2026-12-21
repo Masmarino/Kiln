@@ -316,15 +316,42 @@ pub(super) fn commands() -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
         entry("Dépôts des projets ouverts", "⌘9", ShowRepositories),
         entry("Panneau Problèmes", "⌘6", ToggleProblems),
         entry("Terminal", "⌃`", ToggleTerminal),
+        entry("Mode concentration", "⇧⌘F12", ToggleFocusMode),
         entry("Thème clair ou sombre", "", ToggleTheme),
         entry("Quitter Kiln", "⌘Q", Quit),
     ]
 }
 
 impl Workspace {
+    /// Relève toutes les cinq secondes la mémoire et le processeur pris, hors du fil de l'interface.
+    pub(super) fn watch_usage(cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            let mut meter = rsdev_core::system::Meter::default();
+            loop {
+                let (next, usage) = cx
+                    .background_spawn(async move {
+                        let usage = meter.sample();
+                        (meter, usage)
+                    })
+                    .await;
+                meter = next;
+                let alive = this.update(cx, |this, cx| {
+                    this.usage = usage;
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(5))
+                    .await;
+            }
+        })
+    }
+
     pub(crate) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
-        // La vue Commit masque le projet : y revenir le remontre.
-        if self.commit.take().is_some() {
+        // La vue Commit ou le mode concentration masquent le projet : y revenir le remontre.
+        if std::mem::take(&mut self.zen) || self.commit.take().is_some() {
             self.sidebar = true;
         } else {
             self.sidebar = !self.sidebar;

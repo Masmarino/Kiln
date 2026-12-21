@@ -1023,6 +1023,22 @@ impl Workspace {
                             })
                             .on_click(cx.listener(|this, _, _, cx| this.install_update(cx)))
                     }))
+                    .children((self.usage.own_bytes > 0).then(|| {
+                        let usage = self.usage;
+                        let size = rsdev_core::system::size_label;
+                        let total = size(usage.own_bytes + usage.children_bytes);
+                        let detail = format!(
+                            "Kiln {} ; serveurs, terminaux et tâches {} ; processeur {:.0} % d'un cœur",
+                            size(usage.own_bytes),
+                            size(usage.children_bytes),
+                            usage.cpu
+                        );
+                        pill("usage", cx)
+                            .child(format!("{total} · {:.0} %", usage.cpu))
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(detail.clone()).build(window, cx)
+                            })
+                    }))
                     .children(self.stack_label().map(|label| {
                         pill("stack", cx)
                             .child(label)
@@ -1191,6 +1207,7 @@ impl Render for Workspace {
             (None, None) => self.render_viewer(cx).unwrap_or(main),
         };
         let body = if self.sidebar
+            && !self.zen
             && self.root.is_some()
             && self.commit.is_none()
             && self.conflicts.is_none()
@@ -1233,7 +1250,7 @@ impl Render for Workspace {
             .track_focus(&self.focus)
             .relative()
             .child(self.render_title(cx))
-            .children(self.render_projects(cx))
+            .children(self.render_projects(cx).filter(|_| !self.zen))
             .children(self.render_operation_bar(cx))
             .child(
                 h_flex()
@@ -1242,7 +1259,8 @@ impl Render for Workspace {
                     .pr(px(8.))
                     .pb(px(8.))
                     .gap(px(4.))
-                    .child(self.render_stripe(cx))
+                    .when(self.zen, |d| d.pl(px(8.)))
+                    .when(!self.zen, |d| d.child(self.render_stripe(cx)))
                     .child(
                         div()
                             .flex_1()
@@ -1256,7 +1274,7 @@ impl Render for Workspace {
                             .child(body),
                     ),
             )
-            .child(self.render_status(cx))
+            .when(!self.zen, |d| d.child(self.render_status(cx)))
             .children(self.palette.as_ref().map(|(palette, _)| {
                 h_flex()
                     .absolute()

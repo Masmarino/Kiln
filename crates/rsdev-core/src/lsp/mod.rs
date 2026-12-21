@@ -16,7 +16,7 @@ pub fn next_version() -> i32 {
 
 pub use server::{
     SERVERS, Spec, angular_plugin, angular_probes, find_program, project_dir, register_server,
-    server_for, vue_options, vue_typescript,
+    runtime_environment, server_for, serving_root, vue_options, vue_typescript,
 };
 
 use std::{

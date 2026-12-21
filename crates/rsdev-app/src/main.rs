@@ -38,6 +38,7 @@ fn main() {
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            appearance::register_grammars();
             appearance::init(true, cx);
             workspace::bind_keys(cx);
             terminal::bind_keys(cx);

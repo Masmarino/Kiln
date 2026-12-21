@@ -65,6 +65,8 @@ pub struct State {
     pub hide_hints: bool,
     /// L'effort permis aux serveurs de langage : `normal`, `balanced` ou `eco` (voir `lsp::effort`).
     pub server_effort: String,
+    /// Les serveurs démarrés sur batterie prennent l'effort « Économe ».
+    pub eco_on_battery: bool,
     /// Les limites fixées à la main, par serveur et par ressource (`jdtls.memory`, `gopls.threads`) ; absente ou 0 : celle
     /// de l'effort.
     pub server_limits: BTreeMap<String, u32>,
@@ -119,6 +121,7 @@ impl Default for State {
             hide_sidebar: false,
             hide_hints: false,
             server_effort: "balanced".into(),
+            eco_on_battery: true,
             server_limits: BTreeMap::new(),
             follow_system: false,
             font_family: None,

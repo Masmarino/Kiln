@@ -151,11 +151,14 @@ installé. `RSDEV_<NOM>` (par exemple `RSDEV_CLANGD`) désigne un autre programm
 | Python | pyright | `npm install -g pyright` | oui |
 | C, C++ | clangd | outils en ligne de commande d'Apple | oui |
 | Swift | sourcekit-lsp | outils en ligne de commande d'Apple | non |
+| PHP | phpactor | `phpactor.phar` dans `~/.local/bin/phpactor` | oui (petit projet) |
+| C# | csharp-ls | `dotnet tool install --global csharp-ls` (avec .NET 8, 9 ou 10, ajouter `--version` 0.16.0, 0.20.0 ou 0.25.0) | oui (petit projet) |
 
 Les essais réels de Rust, Go, Python, Kotlin, Vue et Svelte se rejouent avec `cargo test -p rsdev-core -- --ignored`.
 
 - **Monorepos** : rust-analyzer et le serveur Angular travaillent dans le dossier qui contient `Cargo.toml` ou
-  `angular.json`, même en sous-dossier (le plus haut, pour un espace de travail Cargo).
+  `angular.json`, même en sous-dossier (le plus haut, pour un espace de travail Cargo). Plusieurs projets indépendants
+  dans le même dossier ont chacun leur serveur, démarré à l'ouverture d'un de leurs fichiers (et autant de mémoire).
 - **Tests, débogueur Rust et couverture** visent le projet du fichier ouvert : son espace de travail Cargo, ou le
   dossier le plus proche qui a `go.mod`, `package.json`, `pyproject.toml`, `pom.xml`… Sans fichier qui le désigne, la
   racine, puis l'unique sous-dossier Cargo ; avec plusieurs, ouvrez un de leurs fichiers. Le débogueur Node, Python,
@@ -169,8 +172,9 @@ Les essais réels de Rust, Go, Python, Kotlin, Vue et Svelte se rejouent avec `c
   Homebrew. Comme dans tout IDE, il exécute les scripts de build et les macros du projet : n'ouvrez que du code de
   confiance.
 
-HTML, CSS, JSON, YAML, TOML, SQL, Markdown et shell sont colorés ; PHP et C# sont reconnus comme technologies du projet
-mais n'ont pas de serveur.
+Les serveurs PHP et C# n'ont été essayés que sur un projet de deux fichiers (erreur signalée, définition dans
+l'autre fichier). csharp-ls ne dit rien d'un fichier ouvert pendant qu'il charge le projet : Kiln le lui renvoie à la
+fin du chargement. Sous Windows, phpactor n'est pas proposé à l'installation.
 
 ## Ce qui marche
 
@@ -185,6 +189,7 @@ vont au programme ; copier et coller sont Ctrl+Maj+C et Ctrl+Maj+V. Les menus so
 |---|---|
 | ⌘O | Ouvrir un dossier : nouvel onglet de projet, nouvelle fenêtre ou à la place |
 | ⇧⌘O | Ouvrir dans une nouvelle fenêtre |
+| ⇧⌘F12 | Mode concentration : le code seul |
 | ⌥⌘] / ⌥⌘[ | Projet suivant, précédent |
 | ⇧⌘A | Chercher une action ou un fichier (sans tenir compte des accents) |
 | ⌘E · ⌘L | Fichiers récents · aller à la ligne |
@@ -236,7 +241,9 @@ l'arbre crée, renomme, copie le chemin, montre dans le Finder ou met à la corb
 les résultats en arbre, la sortie d'un échec et relance un test.
 
 Arbre du projet avec état Git. Coloration : Rust, TypeScript, JavaScript (JSX compris), Vue, Svelte, Java, Kotlin, Go,
-Python, C, C++, Swift, HTML, CSS, JSON, TOML, YAML, Markdown, SQL et shell. Erreurs, complétion et navigation viennent
+Python, C, C++, C#, PHP, Ruby, Swift, Scala, Elixir, Zig, Lua, HTML, CSS, JSON, TOML, YAML, Markdown, SQL, shell,
+Dockerfile et Containerfile, Makefile, CMake, Protobuf, GraphQL et diff. `Dockerfile.dev`, `.env.local` ou
+`.gitignore` sont reconnus à leur nom. Erreurs, complétion et navigation viennent
 des serveurs de langage (voir « Langages »).
 
 **Exécuter** : la commande du fichier ouvert (Node, Python) passe en premier. Dans un monorepo, les commandes du projet
@@ -695,13 +702,13 @@ Les reproches qu'on fait aux IDE d'aujourd'hui, un par un, et où en est Kiln. �
 |---|---|---|
 | **Mémoire et processeur** (Electron, JVM) | Application native Rust et GPUI : **environ 100 Mo** pour Kiln seul avec ce dépôt ouvert (`scripts/mesurer.sh`). Pas de JVM ni de navigateur embarqué. | fait |
 | **Indexation qui chauffe la machine** | Le coût vient des serveurs de langage, pas de Kiln : `rust-analyzer` prend à lui seul 3 à 4 Go et 8 à 9 cœurs pendant l'indexation de ce dépôt. Le réglage **Effort des serveurs de langage** (Performances) les lance à priorité réduite et borne les fils de `rust-analyzer` : en « Équilibré » (par défaut), le pic de processeur passe de 860–940 % à 550–650 % sans indexer moins vite (calme au bout de 14 à 17 s dans les deux cas) ; en « Économe », 380 % et 2,3 Go de pic, mais l'indexation dépasse 80 s. Le pic de mémoire d'« Équilibré » ne baisse pas de façon fiable (3,1 à 4,2 Go contre 3,3 à 4,4 Go) : seul « Économe » la réduit. Douze réglages chiffrés (Performances) remplacent un à un ceux de l'effort, **serveur par serveur** : les cœurs de `rust-analyzer`, `jdtls`, `gopls` (`GOMAXPROCS`) et `clangd` (`-j`) ; la mémoire de `tsserver`, d'Angular, de Vue, de Svelte, de Pyright (limite de Node), de `jdtls` et du serveur Kotlin (tas Java), et de `gopls` (`GOMEMLIMIT`, limite souple). À « Auto » (0), l'effort décide ; une valeur fixée vaut aussi en « Plein régime » et au prochain démarrage du serveur. Pas de réglage pour `sourcekit-lsp` (Swift), qui n'en offre pas, ni pour les serveurs ajoutés par un greffon : ils ne reçoivent que la priorité de l'effort. Le démon de compilation de Kotlin a son propre tas, que Kiln ne borne pas. **Ailleurs, les limites sont des plafonds, pas des économies.** Sans réglage, « Équilibré » donne 2 Go à `jdtls` et à Kotlin, 3 Go aux serveurs Node et à `gopls`, avec la moitié des cœurs ; « Économe » 1 Go, 1,5 Go et le quart des cœurs. Seuls `rust-analyzer`, `tsserver`, Angular et `jdtls` ont été mesurés ; `gopls`, `clangd` et Kotlin ont seulement été vérifiés (la limite arrive bien au processus). Sur les trois projets essayés, deux passages chacun, ces limites n'ont pas fait baisser les pics : Java (`jdtls`, 55 fichiers) 0,5 à 1,5 Go et 250 à 465 % de processeur ; Angular (354 fichiers `.ts`) 1,5 à 2,0 Go et 245 à 390 % ; Angular avec Rust (Alume) 1,7 à 2,6 Go et 220 à 380 %. Ces projets n'atteignent pas les plafonds ; ils ne protègent que d'un serveur qui s'emballe sur un très gros projet, et « Économe » peut alors l'arrêter. D'un passage à l'autre, un même cas varie de 2 à 3 fois (Java « Plein régime » : 1,5 Go, puis 0,56 Go) : aucun écart entre efforts ne se lit sur si peu de mesures. En « Économe », le retour au calme est plus lent (11 à 27 s contre 9 à 17 s). `ngserver` seul garde environ 650 Mo. La part Rust du projet mixte a été mesurée hors ligne et sans cache de compilation : elle est plus légère que sur Kiln et ne dit rien d'un gros projet Rust. | partiel |
-| **Batterie** | « Économe » ménage les cœurs ; Kiln ne passe pas encore tout seul en « Économe » sur batterie. | partiel |
+| **Batterie** | Sur batterie, les serveurs démarrés passent tout seuls en « Économe » (réglage « Économe sur batterie », actif par défaut ; un serveur déjà lancé garde son effort). La barre d'état donne la mémoire et le processeur pris par Kiln et tout ce qu'il a lancé. La détection n'a pas été essayée sur une machine réellement débranchée. | fait (à essayer sur batterie) |
 | **IA envahissante** | Désactivée tant qu'on ne l'a pas réglée ; ni texte fantôme, ni fenêtre de discussion, ni notification. Elle s'invoque par une commande, et **rien ne part sans point d'accès valide, clé et accord** pour le projet. Les modèles locaux (Ollama…) passent par le même chemin. | fait (jamais essayé avec un vrai fournisseur) |
 | **Confidentialité** | Aucune télémétrie. La seule requête que Kiln fait de lui-même est la recherche d'une mise à jour sur GitHub (désactivable, voir « Mises à jour »). L'audit de sécurité et l'historique Git restent en local ; le code ne quitte la machine que par l'assistant, sur demande. | fait |
 | **Extensions, supply chain** | Pas de marketplace : Git, bases de données, Docker, Kubernetes, HTTP, tests, débogueur et audit sont **dans l'application**. Un greffon ne fait que lancer des programmes (jamais un shell, jamais de code dans Kiln) et ceux d'un projet cloné **ne tournent qu'après accord**. | fait |
 | **Serveurs de langage inégaux** | Rust, Go, Python, Kotlin, Vue et Svelte essayés pour de vrai ; TypeScript, Angular et Java (`jdtls`, sans fichier de build) ouverts sur de vrais projets pour la mesure, sans que j'aie vérifié leurs complétions ni leurs diagnostics. Un projet qui fixe sa chaîne Rust sans `rust-analyzer` (`rust-toolchain.toml`) n'avait aucun serveur et aucun message : Kiln cherche maintenant le programme dans le dossier du projet. | partiel |
 | **Dépendance à un éditeur, licences** | MIT ou Apache-2.0 pour tout le code ; aucun abonnement. Mais le format des greffons est le nôtre, et rien n'importe encore les réglages, raccourcis, tâches ou configurations de lancement de VS Code. | partiel |
-| **Interface surchargée** | Panneaux à la demande, barre latérale masquable. Pas de mode « concentration » qui ne laisse que le code. | pas fait |
+| **Interface surchargée** | Panneaux à la demande, barre latérale masquable, et un mode « concentration » (⇧⌘F12) qui ne laisse que le code. | fait |
 | **Développement distant** | SSH : terminal, dossier distant en miroir local. Pas de Dev Containers ni de WSL distant. | partiel |
 | **Réglages d'une machine à l'autre** | Un seul fichier d'état par machine, sans synchronisation. | pas fait |
 
@@ -813,14 +820,14 @@ les paquets Linux (`scripts/build-linux.sh`) et ceux de Windows (`target/windows
 
 ### Monorepos
 
-- [ ] Deux projets Rust (ou Angular) indépendants dans le même dossier : seul le premier ouvert est analysé.
+- [ ] Essayer dans l'application deux projets Angular indépendants dans le même dossier (essayé avec deux projets Rust).
 
 ### Langages
 
 - [ ] Rejouer dans l'application les tests et le débogage de Rust, Go, Python et Kotlin depuis l'installation des outils.
 - [ ] Exécuter un fichier Kotlin seul (il faut aujourd'hui un projet Gradle) ; la complétion du serveur Kotlin échoue à
       l'intérieur d'une concaténation.
-- [ ] Essayer sourcekit-lsp ; ajouter des serveurs pour PHP et C#.
+- [ ] Essayer sourcekit-lsp, et phpactor et csharp-ls sur de vrais projets.
 - [ ] Débogueur : TypeScript compilé avec cartes de source ; plusieurs fils en Python, Java et Node ; conditions de
       points d'arrêt en Java ; Delve n'est essayé que sur un programme simple.
 
@@ -836,8 +843,7 @@ les paquets Linux (`scripts/build-linux.sh`) et ceux de Windows (`target/windows
 ### Contre les griefs des IDE
 
 - [ ] Essayer les limites des serveurs autres que `rust-analyzer` sur un très gros projet Java ou Angular, où elles pourraient compter.
-- [ ] Passer tout seul en « Économe » sur batterie, et afficher dans la barre d'état ce que Kiln et ses serveurs prennent.
-- [ ] Un mode « concentration » : le code seul, sans panneaux.
+- [ ] Essayer « Économe sur batterie » sur un portable débranché.
 - [ ] Importer les réglages, raccourcis, tâches et configurations de lancement de VS Code.
 - [ ] Dev Containers et WSL distant ; synchroniser les réglages d'une machine à l'autre.
 - [ ] Comparer Kiln à un autre éditeur sur la même machine et le même projet.

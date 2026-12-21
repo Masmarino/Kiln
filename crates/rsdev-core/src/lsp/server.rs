@@ -119,6 +119,22 @@ pub static SERVERS: &[Spec] = &[
         install: "xcode-select --install",
     },
     Spec {
+        name: "phpactor",
+        program: "phpactor",
+        args: &["language-server"],
+        languages: &[("php", "php")],
+        marker: None,
+        install: "phpactor.phar dans ~/.local/bin/phpactor (voir phpactor.readthedocs.io)",
+    },
+    Spec {
+        name: "csharp-ls",
+        program: "csharp-ls",
+        args: &[],
+        languages: &[("cs", "csharp")],
+        marker: None,
+        install: "dotnet tool install --global csharp-ls",
+    },
+    Spec {
         name: "sourcekit-lsp",
         program: "sourcekit-lsp",
         args: &[],
@@ -202,6 +218,40 @@ pub fn project_dir(opened: &Path, file: &Path, marker: &str) -> Option<PathBuf> 
         .filter(|dir| dir.join(marker).is_file())
         .last()
         .map(Path::to_path_buf)
+}
+
+/// Ce qu'il faut à un serveur pour trouver son moteur. Un outil .NET comme `csharp-ls` ne cherche que les emplacements du
+/// système : avec un .NET installé dans `~/.dotnet` (ce que fait Kiln sous Linux), il faut le lui désigner.
+pub fn runtime_environment(server: &str, home: Option<&Path>) -> Option<(&'static str, String)> {
+    let set = env::var_os("DOTNET_ROOT").is_some_and(|v| !v.is_empty());
+    if server != "csharp-ls" || set {
+        return None;
+    }
+    let root = home?.join(".dotnet");
+    let program = root.join(if cfg!(windows) {
+        "dotnet.exe"
+    } else {
+        "dotnet"
+    });
+    program
+        .is_file()
+        .then(|| ("DOTNET_ROOT", root.to_string_lossy().into_owned()))
+}
+
+/// Parmi les dossiers où tourne un même serveur, celui qui sert `file` : le plus profond qui le contient. Un fichier hors de
+/// tous (les sources d'une dépendance, ouvertes par « Aller à la définition ») revient au premier.
+pub fn serving_root<'a>(
+    roots: impl IntoIterator<Item = &'a Path>,
+    file: &Path,
+) -> Option<&'a Path> {
+    let mut roots: Vec<&Path> = roots.into_iter().collect();
+    roots.sort_unstable();
+    roots
+        .iter()
+        .filter(|root| file.starts_with(root))
+        .max_by_key(|root| root.components().count())
+        .or_else(|| roots.first())
+        .copied()
 }
 
 /// Le serveur d'un fichier, et l'identifiant de son langage.
@@ -421,6 +471,38 @@ impl Spec {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_private_dotnet_is_pointed_out_to_the_csharp_server() {
+        if std::env::var_os("DOTNET_ROOT").is_some() {
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(runtime_environment("csharp-ls", Some(home.path())), None);
+        std::fs::create_dir(home.path().join(".dotnet")).unwrap();
+        let name = if cfg!(windows) {
+            "dotnet.exe"
+        } else {
+            "dotnet"
+        };
+        std::fs::write(home.path().join(".dotnet").join(name), "").unwrap();
+        let (variable, root) = runtime_environment("csharp-ls", Some(home.path())).unwrap();
+        assert_eq!(variable, "DOTNET_ROOT");
+        assert!(root.ends_with(".dotnet"));
+        assert_eq!(runtime_environment("gopls", Some(home.path())), None);
+    }
+
+    #[test]
+    fn each_project_of_a_monorepo_gets_its_own_server() {
+        use std::path::Path;
+        let roots = [Path::new("/w/api"), Path::new("/w/web"), Path::new("/w")];
+        let pick = |file| serving_root(roots, Path::new(file));
+        assert_eq!(pick("/w/api/src/main.rs"), Some(Path::new("/w/api")));
+        assert_eq!(pick("/w/web/src/a.ts"), Some(Path::new("/w/web")));
+        assert_eq!(pick("/w/tool.py"), Some(Path::new("/w")));
+        assert_eq!(pick("/elsewhere/dep/lib.rs"), Some(Path::new("/w")));
+        assert_eq!(serving_root([], Path::new("/w/a.rs")), None);
+    }
+
     use super::*;
 
     #[test]

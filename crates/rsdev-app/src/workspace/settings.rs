@@ -393,7 +393,7 @@ impl Workspace {
 
     fn apply_hints(&mut self, cx: &mut Context<Self>) {
         HINTS.store(!self.state.hide_hints, Ordering::Relaxed);
-        let names: Vec<&str> = self.servers.keys().copied().collect();
+        let names: Vec<&str> = self.servers.keys().map(|(name, _)| *name).collect();
         for name in names {
             self.refresh_hints(name, cx);
         }
@@ -559,7 +559,7 @@ impl Workspace {
         let hide = !self.state.hide_hints;
         self.save_settings(|state| state.hide_hints = hide, cx);
         HINTS.store(!hide, Ordering::Relaxed);
-        let names: Vec<&str> = self.servers.keys().copied().collect();
+        let names: Vec<&str> = self.servers.keys().map(|(name, _)| *name).collect();
         for name in names {
             self.refresh_hints(name, cx);
         }

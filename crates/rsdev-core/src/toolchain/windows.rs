@@ -219,6 +219,16 @@ pub const TOOLS: &[Tool] = &[
         ],
     },
     Tool {
+        id: "csharp-ls",
+        label: "Serveur C# (csharp-ls)",
+        purpose: "Complétion et erreurs du C#",
+        probes: &[Program("csharp-ls")],
+        needs: &["dotnet"],
+        commands: &[
+            r#"$v = @{ '8' = '0.16.0'; '9' = '0.20.0'; '10' = '0.25.0' }[(dotnet --version).Split('.')[0]]; if ($v) { dotnet tool install --global csharp-ls --version $v } else { dotnet tool install --global csharp-ls }; Assert-Ok"#,
+        ],
+    },
+    Tool {
         id: "maven",
         label: "Maven et Gradle",
         purpose: "Construire les projets Java et Kotlin sans « wrapper »",
