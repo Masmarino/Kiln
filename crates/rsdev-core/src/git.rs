@@ -29,7 +29,7 @@ pub struct Status {
 }
 
 fn git(root: &Path, args: &[&str]) -> Option<String> {
-    let output = crate::platform::command("git")
+    let output = crate::trust::git(root)
         // Ne pas prendre le verrou de l'index : une lecture en tâche de fond ne doit pas gêner un commit.
         .arg("--no-optional-locks")
         .arg("-C")
@@ -104,7 +104,7 @@ pub fn restore(top: &Path, file: &File) -> Result<(), String> {
     if known.is_empty() {
         return Ok(());
     }
-    let output = crate::platform::command("git")
+    let output = crate::trust::git(top)
         .arg("-C")
         .arg(top)
         .args([
@@ -468,7 +468,7 @@ pub fn diff_with(top: &Path, file: &File, context: Option<u32>) -> String {
     base.extend(unified.as_deref());
     if git(top, &["ls-files", "--error-unmatch", "--", &file.path]).is_none() {
         // Un fichier non suivi se compare au vide ; `git` sort alors avec le code 1.
-        return crate::platform::command("git")
+        return crate::trust::git(top)
             .arg("-C")
             .arg(top)
             .args(&base)
@@ -530,7 +530,7 @@ fn record(top: &Path, files: &[File], message: &str, amend: bool) -> Result<Stri
         return Err("le message est vide".into());
     }
     let run = |args: &[&str], paths: &[&str]| {
-        let output = crate::platform::command("git")
+        let output = crate::trust::git(top)
             .arg("-C")
             .arg(top)
             // Les noms sont des noms, pas des motifs.
@@ -821,7 +821,7 @@ pub fn apply_commit(top: &Path, hash: &str, action: Action) -> Result<bool, Stri
     if under_way() || crate::merge::merging(top) {
         return Err("une opération Git est déjà en cours".into());
     }
-    let output = crate::platform::command("git")
+    let output = crate::trust::git(top)
         .arg(command)
         .args(extra)
         .arg(hash)
@@ -875,7 +875,7 @@ pub fn create_branch(top: &Path, name: &str, start: &str) -> Result<(), String> 
     if name.is_empty() || name.starts_with('-') || start.starts_with('-') {
         return Err("nom de branche invalide".into());
     }
-    let output = crate::platform::command("git")
+    let output = crate::trust::git(top)
         .args(["switch", "--create", name, start])
         .current_dir(top)
         .stdin(Stdio::null())
@@ -928,7 +928,7 @@ pub fn switch(root: &Path, branch: &str, create: bool) -> Result<(), String> {
     if branch.starts_with('-') {
         return Err("un nom de branche ne commence pas par « - »".into());
     }
-    let mut command = crate::platform::command("git");
+    let mut command = crate::trust::git(root);
     command.arg("-C").arg(root).args(["switch", "--no-guess"]);
     if create {
         command.arg("-c");

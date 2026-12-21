@@ -491,7 +491,8 @@ pub fn scan_text(path: &Path, text: &str) -> Vec<Finding> {
         .unwrap_or_default()
         .to_ascii_lowercase();
     let mut out = Vec::new();
-    let mut previous = "";
+    // La ligne précédente, ou le bloc de commentaires qui la précède, porte une justification `SAFETY`.
+    let mut justified = false;
     for (ix, line) in text.lines().enumerate() {
         let is_comment = {
             let t = line.trim_start();
@@ -510,9 +511,7 @@ pub fn scan_text(path: &Path, text: &str) -> Vec<Finding> {
                     continue;
                 };
                 // `unsafe` est correct quand il est justifié juste au-dessus ou sur la même ligne.
-                if rule.id == "RS-UNSAFE"
-                    && (previous.contains("SAFETY") || line.contains("SAFETY"))
-                {
+                if rule.id == "RS-UNSAFE" && (justified || line.contains("SAFETY")) {
                     continue;
                 }
                 // `yaml.load` avec un chargeur sûr n'instancie rien.
@@ -556,7 +555,7 @@ pub fn scan_text(path: &Path, text: &str) -> Vec<Finding> {
                 });
             }
         }
-        previous = line;
+        justified = line.contains("SAFETY") || (is_comment && justified);
     }
     out
 }
@@ -776,6 +775,18 @@ mod tests {
             )
             .is_empty()
         );
+        // Une justification sur plusieurs lignes vaut ; du code entre elle et le bloc la rompt.
+        assert!(
+            ids(
+                "a.rs",
+                "// SAFETY: p vit assez,\n// et n'est pas partagé.\nlet x = unsafe { *p };"
+            )
+            .is_empty()
+        ); // kiln-ignore
+        assert_eq!(
+            ids("a.rs", "// SAFETY: p\nlet y = 1;\nlet x = unsafe { *p };"),
+            ["RS-UNSAFE"]
+        ); // kiln-ignore
         assert!(ids("a.js", "// ne jamais faire eval(x)").is_empty());
         // Un secret dans un commentaire reste un secret.
         assert_eq!(ids("a.js", "// AKIAIOSFODNN7EXAMPLE"), ["SECRET-AWS-KEY"]);

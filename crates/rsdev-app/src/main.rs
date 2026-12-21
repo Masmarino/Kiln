@@ -4,6 +4,7 @@ mod appearance;
 mod commit;
 mod conflicts;
 mod database_view;
+#[cfg(feature = "capture")]
 mod demo;
 mod diagram;
 mod docker_view;
@@ -49,7 +50,10 @@ fn main() {
             })
             .detach();
             let store = rsdev_core::state::default_path();
-            let script = std::env::var("RSDEV_DEMO").ok();
+            // Des gestes à rejouer, pour les captures et les essais : jamais dans une version publiée.
+            let script = cfg!(feature = "capture")
+                .then(|| std::env::var("RSDEV_DEMO").ok())
+                .flatten();
             // Sans dossier demandé, les projets de la dernière fois reviennent en onglets.
             let restored = match &store {
                 Some(path) if roots.is_empty() => rsdev_core::state::State::load(path),

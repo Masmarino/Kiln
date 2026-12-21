@@ -6,9 +6,9 @@
 
 use std::{fmt, time::Duration};
 
-use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime};
 use futures::TryStreamExt as _;
 use tiberius::{AuthMethod, Client, ColumnData, Config, EncryptionLevel, FromSql as _};
+use time::{Date, OffsetDateTime, PrimitiveDateTime, Time};
 use tokio::net::TcpStream;
 use tokio_util::compat::TokioAsyncWriteCompatExt as _;
 
@@ -302,28 +302,56 @@ fn show(value: &ColumnData<'static>) -> String {
         ColumnData::Xml(Some(xml)) => xml.to_string(),
         ColumnData::Xml(None) => "NULL".into(),
         ColumnData::DateTime(_) | ColumnData::SmallDateTime(_) | ColumnData::DateTime2(_) => {
-            NaiveDateTime::from_sql(value).ok().flatten().map_or_else(
+            PrimitiveDateTime::from_sql(value)
+                .ok()
+                .flatten()
+                .map_or_else(
+                    || "NULL".into(),
+                    |d| format!("{} {}", day(d.date()), clock(d.time())),
+                )
+        }
+        ColumnData::Date(_) => Date::from_sql(value)
+            .ok()
+            .flatten()
+            .map_or_else(|| "NULL".into(), day),
+        ColumnData::Time(_) => Time::from_sql(value)
+            .ok()
+            .flatten()
+            .map_or_else(|| "NULL".into(), clock),
+        ColumnData::DateTimeOffset(_) => {
+            OffsetDateTime::from_sql(value).ok().flatten().map_or_else(
                 || "NULL".into(),
-                |d| d.format("%Y-%m-%d %H:%M:%S").to_string(),
+                |d| {
+                    let (hours, minutes, _) = d.offset().as_hms();
+                    let sign = if d.offset().is_negative() { '-' } else { '+' };
+                    format!(
+                        "{} {} {sign}{:02}:{:02}",
+                        day(d.date()),
+                        clock(d.time()),
+                        hours.unsigned_abs(),
+                        minutes.unsigned_abs()
+                    )
+                },
             )
         }
-        ColumnData::Date(_) => NaiveDate::from_sql(value)
-            .ok()
-            .flatten()
-            .map_or_else(|| "NULL".into(), |d| d.to_string()),
-        ColumnData::Time(_) => NaiveTime::from_sql(value)
-            .ok()
-            .flatten()
-            .map_or_else(|| "NULL".into(), |d| d.format("%H:%M:%S").to_string()),
-        ColumnData::DateTimeOffset(_) => DateTime::<FixedOffset>::from_sql(value)
-            .ok()
-            .flatten()
-            .map_or_else(
-                || "NULL".into(),
-                |d| d.format("%Y-%m-%d %H:%M:%S %:z").to_string(),
-            ),
     };
     text.chars().take(MAX_CELL).collect()
+}
+
+/// `AAAA-MM-JJ`.
+fn day(date: Date) -> String {
+    format!(
+        "{:04}-{:02}-{:02}",
+        date.year(),
+        u8::from(date.month()),
+        date.day()
+    )
+}
+
+/// `HH:MM:SS`, sans les fractions.
+fn clock(time: Time) -> String {
+    let (hours, minutes, seconds) = time.as_hms();
+    format!("{hours:02}:{minutes:02}:{seconds:02}")
 }
 
 #[cfg(test)]
@@ -339,6 +367,28 @@ mod tests {
         assert_eq!(Url::parse("mssql://u:x@h/b").unwrap().label(), "u@h:1433/b");
         assert!(Url::parse("mysql://x@y/z").is_none());
         assert!(Url::parse("sqlserver://").is_none());
+    }
+
+    #[test]
+    fn dates_are_shown_in_their_own_offset() {
+        use tiberius::time::{Date, DateTime2, DateTimeOffset, Time};
+        // Le 2 janvier 2000 à 01:02:03, compté depuis le 1er janvier de l'an 1, à la seconde.
+        let when = DateTime2::new(Date::new(730_120), Time::new(3723, 0));
+        assert_eq!(
+            show(&ColumnData::DateTime2(Some(when))),
+            "2000-01-02 01:02:03"
+        );
+        assert_eq!(
+            show(&ColumnData::Date(Some(Date::new(730_120)))),
+            "2000-01-02"
+        );
+        // L'heure enregistrée est en temps universel ; la grille la donne dans son fuseau.
+        assert_eq!(
+            show(&ColumnData::DateTimeOffset(Some(DateTimeOffset::new(
+                when, -90
+            )))),
+            "2000-01-01 23:32:03 -01:30"
+        );
     }
 
     #[test]

@@ -95,6 +95,8 @@ impl TerminalView {
         self.exited
     }
 
+    // Ne sert qu'aux gestes rejoués (`demo.rs`).
+    #[cfg_attr(not(feature = "capture"), allow(dead_code))]
     pub fn send(&self, text: &str) {
         self.terminal.paste(text);
         self.terminal.input(b"\r".to_vec());

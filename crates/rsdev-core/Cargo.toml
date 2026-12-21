@@ -24,16 +24,17 @@ postgres = "0.19.15"
 postgres-native-tls = "0.5.3"
 native-tls = "0.2.18"
 mysql = { version = "28.0.4", default-features = false, features = ["minimal-rust", "native-tls"] }
-tiberius = { version = "0.13.0", default-features = false, features = ["tds73", "native-tls", "chrono"] }
+tiberius = { version = "0.13.0", default-features = false, features = ["tds73", "native-tls", "time"] }
 tokio = { version = "1.54.2", features = ["rt", "net", "time"] }
 tokio-util = { version = "0.7.20", features = ["compat"] }
-chrono = { version = "0.4.46", default-features = false, features = ["alloc"] }
+time = { version = "0.3", default-features = false, features = ["parsing"] }
 mongodb = { version = "3.11.0", features = ["sync"] }
 oracle = "0.6.3"
 toml = "1.2"
-sha2 = "0.10"
+sha2 = "0.11"
+semver = "1"
 ring = "0.17"
-base64 = "0.22"
+base64 = "0.23"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
-jsonschema = { version = "0.66.1", default-features = false }
-serde_yaml_ng = "0.10.0"
+jsonschema = { version = "0.67", default-features = false }
+serde-saphyr = "3"

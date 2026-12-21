@@ -107,15 +107,20 @@ fn get(agent: &ureq::Agent, url: &str) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
-/// Le chemin d'un paquet dans l'index creux de crates.io.
-pub fn crates_index_path(name: &str) -> String {
+/// Le chemin d'un paquet dans l'index creux de crates.io ; `None` pour un nom que crates.io ne peut pas porter (un
+/// `Cargo.lock` est un fichier du dépôt : son contenu n'est pas sûr).
+pub fn crates_index_path(name: &str) -> Option<String> {
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    if name.is_empty() || !name.chars().all(plain) {
+        return None;
+    }
     let name = name.to_ascii_lowercase();
-    match name.len() {
+    Some(match name.len() {
         1 => format!("1/{name}"),
         2 => format!("2/{name}"),
         3 => format!("3/{}/{name}", &name[..1]),
         _ => format!("{}/{}/{name}", &name[..2], &name[2..4]),
-    }
+    })
 }
 
 /// La plus haute version stable d'un index creux (une version JSON par ligne), sans les retirées.
@@ -148,10 +153,10 @@ pub fn latest(dep: &Dependency) -> Result<Option<String>, String> {
     let agent = agent();
     let name = &dep.name;
     Ok(match dep.ecosystem {
-        Ecosystem::Crates => crates_latest(&get(
-            &agent,
-            &format!("https://index.crates.io/{}", crates_index_path(name)),
-        )?),
+        Ecosystem::Crates => match crates_index_path(name) {
+            Some(path) => crates_latest(&get(&agent, &format!("https://index.crates.io/{path}"))?),
+            None => None,
+        },
         Ecosystem::Npm => {
             let json: Value = serde_json::from_str(&get(
                 &agent,
@@ -350,13 +355,16 @@ mod tests {
 
     #[test]
     fn crates_index_paths_and_latest_version() {
-        assert_eq!(crates_index_path("a"), "1/a");
-        assert_eq!(crates_index_path("ab"), "2/ab");
-        assert_eq!(crates_index_path("syn"), "3/s/syn");
-        assert_eq!(crates_index_path("Serde"), "se/rd/serde");
+        assert_eq!(crates_index_path("a").as_deref(), Some("1/a"));
+        assert_eq!(crates_index_path("ab").as_deref(), Some("2/ab"));
+        assert_eq!(crates_index_path("syn").as_deref(), Some("3/s/syn"));
+        assert_eq!(crates_index_path("Serde").as_deref(), Some("se/rd/serde"));
         let index = "{\"vers\":\"1.0.0\",\"yanked\":false}\n{\"vers\":\"1.10.0\",\"yanked\":false}\n{\"vers\":\"1.11.0\",\"yanked\":true}\n{\"vers\":\"2.0.0-beta.1\",\"yanked\":false}\n";
         assert_eq!(crates_latest(index).as_deref(), Some("1.10.0"));
         assert_eq!(go_escape("github.com/Azure/x"), "github.com/!azure/x");
+        for name in ["", "é", "aéb", "abé", "a/b", "../x"] {
+            assert_eq!(crates_index_path(name), None, "{name:?}");
+        }
     }
 
     #[test]

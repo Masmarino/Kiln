@@ -92,9 +92,8 @@ pub struct State {
     pub security_scan_on_open: bool,
     /// Souligner les constats de sécurité dans l'éditeur.
     pub security_marks: bool,
-    /// Les projets dont on a accepté les greffons (`.kiln/plugins/`) : un greffon lance des programmes, on ne le fait
-    /// pas sur la foi d'un dépôt qu'on vient de cloner.
-    pub trusted_plugins: Vec<PathBuf>,
+    /// Les projets approuvés : seuls ceux-là peuvent lancer leurs outils (voir [`crate::trust`]).
+    pub trusted_projects: Vec<crate::trust::Trusted>,
     /// Les outils que la fenêtre d'installation a déjà proposés : elle ne revient d'elle-même que pour un nouveau.
     pub tools_offered: std::collections::BTreeSet<String>,
     /// Ne pas chercher de mise à jour au démarrage.
@@ -138,7 +137,7 @@ impl Default for State {
             suggest_tools: true,
             security_scan_on_open: true,
             security_marks: true,
-            trusted_plugins: Vec::new(),
+            trusted_projects: Vec::new(),
             tools_offered: Default::default(),
             no_update_check: false,
             assistant: AssistantSettings::default(),

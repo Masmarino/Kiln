@@ -63,12 +63,22 @@ impl Url {
         format!("{user}{}:{}/{}", self.host, self.port, self.service)
     }
 
+    /// En clair sur le poste seulement ; ailleurs en TLS (`tcps`), que le serveur doit donc proposer (souvent au port
+    /// 2484).
+    fn address(&self) -> String {
+        let scheme = match self.host.as_str() {
+            "localhost" | "127.0.0.1" | "::1" | "[::1]" => "",
+            _ => "tcps:",
+        };
+        format!(
+            "{scheme}//{}:{}/{}?connect_timeout=5",
+            self.host, self.port, self.service
+        )
+    }
+
     fn connect(&self) -> Result<Connection, String> {
         load_client();
-        let address = format!(
-            "//{}:{}/{}?connect_timeout=5",
-            self.host, self.port, self.service
-        );
+        let address = self.address();
         let connection =
             Connection::connect(&self.user, &self.password, address).map_err(|e| describe(&e))?;
         connection
@@ -261,6 +271,13 @@ fn decode(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_distant_server_is_only_reached_over_tls() {
+        let address = |url: &str| Url::parse(url).unwrap().address();
+        assert!(address("oracle://a:b@db.exemple.test:2484/s").starts_with("tcps://db."));
+        assert!(address("oracle://a:b@localhost/s").starts_with("//localhost:1521/"));
+    }
 
     #[test]
     fn urls_are_recognised_and_never_show_their_password() {

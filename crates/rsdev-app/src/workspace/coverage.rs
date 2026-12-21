@@ -72,6 +72,9 @@ impl Workspace {
         }
         self.coverage_running = true;
         self.report("Couverture : les tests tournent…", cx);
+        if !self.allowed("la couverture des tests", cx) {
+            return self.report_untrusted(cx);
+        }
         let work = cx.background_spawn(async move { coverage::run(&root) });
         cx.spawn(async move |this, cx| {
             let result = work.await;

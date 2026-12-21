@@ -63,6 +63,9 @@ sudo dnf install ./kiln-0.1.1-1.x86_64.rpm
 Pour les construire : `scripts/build-linux.sh` depuis le Mac (dans Docker), `scripts/package-linux.sh` sur une machine
 Linux ; ils arrivent dans `target/linux/`. Le `.deb` a été essayé sur Debian 12 ; **le `.rpm` n'a été installé sur aucune
 distribution**. L'assistant des outils installe avec `apt` et les installeurs officiels (Debian et Ubuntu seulement).
+Ce qu'il télécharge lui-même est à une version figée, vérifiée contre l'empreinte publiée par son éditeur avant d'être
+lancée ou installée (sauf le serveur Kotlin, qui n'en publie pas, et le client Oracle) ; les paquets npm vont dans
+`~/.local`, sans droits d'administrateur. Ces versions se mettent à jour avec Kiln.
 
 ### Windows
 
@@ -267,6 +270,18 @@ le plus proche du fichier (`cargo run`, `go run`, `gradle build`…) sont propos
 - **Menus** : Kiln, Fichier, Édition, Affichage, Naviguer, Code, Git, Sécurité, Exécuter. Les actions rares (rebase,
   stash, étiquettes, bisect, arbres de travail…) sont dans des sous-menus ; les raccourcis s'affichent à côté.
 
+### Confiance par projet
+
+Un dépôt qu'on n'a pas écrit peut faire exécuter du code : un linter dans `node_modules/.bin`, un `build.rs`, un greffon,
+un réglage de son `.git/config`. Tant que le projet n'est pas approuvé, Kiln n'y lance **ni linter, ni formateur, ni
+serveur de langage, ni tâche, ni tests, ni débogueur, ni greffon** ; la coloration, l'édition, la recherche et Git
+marchent. Une barre nomme ce qui n'a pas été lancé, avec « Faire confiance » (aussi dans le menu Affichage, et ⇧⌘A).
+
+- L'accord vaut pour ce dossier et pour les greffons qu'il contenait : un `git pull` qui en ajoute ou en modifie un
+  redemande.
+- Si la configuration **locale** du dépôt désigne des programmes (`core.fsmonitor`, `core.hooksPath`, filtres, pilotes de
+  comparaison, des crochets dans `.git/hooks`…), Git aussi attend l'accord.
+
 ### Git, bases de données, requêtes HTTP et autres outils
 
 - Journal Git : graphe de toutes les branches (largeur fixe : les textes restent alignés), glisser-déposer d'une branche sur
@@ -301,7 +316,8 @@ le plus proche du fichier (`cargo run`, `go run`, `gradle build`…) sont propos
   tourne dans une transaction toujours annulée (même un `WITH … DELETE` ne garde rien), et seules `SELECT`, `WITH` et
   `VALUES` passent. Sur le poste (`localhost`, `127.0.0.1`) la connexion n'est pas chiffrée ; ailleurs le TLS est exigé,
   ce que je n'ai pas pu essayer. Les chaînes écrites par Kiln sont en `N'…'` (Unicode).
-  Oracle (`oracle://utilisateur:mot-de-passe@hôte:1521/service`) : mêmes grille, écriture et garde-fous, essayé sur un
+  Oracle (`oracle://utilisateur:mot-de-passe@hôte:1521/service` ; hors du poste, la connexion passe en TLS, `tcps`, que le
+  serveur doit proposer, souvent au port 2484) : mêmes grille, écriture et garde-fous, essayé sur un
   serveur jetable (`RSDEV_TEST_ORACLE`, image `gvenzl/oracle-free`). Il demande l'Instant Client d'Oracle, que Kiln cherche
   dans `~/Library/Application Support/RSDev/instantclient` (téléchargé depuis oracle.com, licence Oracle ; pas embarqué).
   Les lectures tournent dans `SET TRANSACTION READ ONLY` ; une table créée à l'instant est relue après une pause
@@ -309,6 +325,7 @@ le plus proche du fichier (`cargo run`, `go run`, `gradle build`…) sont propos
   MongoDB (`mongodb://` ou `mongodb+srv://`, dans un `.env` ou collé) : lecture seule. Les collections se parcourent comme
   des tables ; la zone de requête comprend `db.collection.find({filtre JSON}).limit(n)` ou le seul nom d'une collection.
   Les colonnes sont les clés de premier niveau des documents (`_id` d'abord) et une valeur imbriquée s'affiche en JSON.
+  Hors du poste, le TLS est imposé, quoi que dise l'adresse.
   Essayé sur un serveur jetable (`RSDEV_TEST_MONGO=mongodb://…/base`, une collection `gens` de trois documents). Pas
   d'agrégation, de tri ni d'écriture.
   Pour PostgreSQL : Une requête à la fois, `SELECT`, `WITH`, `VALUES`, `TABLE`, `SHOW` ou `EXPLAIN`, dans une transaction en
@@ -443,9 +460,8 @@ le plus proche du fichier (`cargo run`, `go run`, `gradle build`…) sont propos
   pendant la frappe.
 - **Greffons** : un dossier avec un `kiln-plugin.json` ajoute des commandes, des actions à l'enregistrement, des serveurs
   de langage et des extraits de code, sans toucher à Kiln. Ceux de l'utilisateur sont dans `plugins/` à côté de l'état de
-  Kiln (toujours actifs) ; ceux d'un projet dans `.kiln/plugins/`, **actifs seulement après « Faire confiance aux greffons
-  de ce projet »** (un greffon lance des programmes : un dépôt qu'on vient de cloner ne s'exécute pas de lui-même ; la
-  confiance se retire de la même façon). « Greffons : gérer, créer, recharger… » les liste, ouvre leur manifeste, en crée
+  Kiln (toujours actifs) ; ceux d'un projet dans `.kiln/plugins/`, **actifs seulement dans un projet approuvé** (voir
+  « Confiance par projet »). « Greffons : gérer, créer, recharger… » les liste, ouvre leur manifeste, en crée
   un d'exemple et affiche le dossier ; « Greffons : lancer une commande… » propose celles du fichier ouvert, qui sont aussi
   dans « Choisir la commande à lancer » (⌃⌥R). Une commande est un programme et ses arguments, **jamais un shell** : `{file}`,
   `{dir}`, `{name}`, `{ext}` et `{project}` sont remplacés tels quels, donc un nom de fichier étrange ne peut rien injecter ;
@@ -465,6 +481,7 @@ le plus proche du fichier (`cargo run`, `go run`, `gradle build`…) sont propos
   commande sur le serveur » (la sortie va dans le panneau Exécution). Limites : ce n'est pas un serveur de langage ni un
   débogueur distants, mais une synchronisation. `.git`, `node_modules`, `target`, `.venv` et autres dossiers générés ne sont
   pas copiés (le Git du projet se fait dans le terminal distant ; `.kiln/remote.json` du miroir peut ajouter des exclusions).
+  Ce fichier n'est lu que dans un miroir fait par Kiln : le même dans un dépôt cloné ne désigne aucun serveur.
   L'authentification passe par les clés et l'agent SSH en arrière-plan ; un mot de passe ne se tape que dans le terminal.
   `RSDEV_SSH_CONFIG` désigne un autre fichier de configuration SSH. Vérifié à l'écran et par un test automatique
   (`RSDEV_TEST_SSH="hôte:/dossier"`) contre un vrai `sshd` jetable sur la boucle locale : parcours, copie, envoi à
@@ -542,7 +559,8 @@ le plus proche du fichier (`cargo run`, `go run`, `gradle build`…) sont propos
   (JSON), d'un commentaire `# yaml-language-server: $schema=…` (YAML) ou `#:schema …` (TOML), ou de `.kiln/schemas.json`
   (`{"config/*.json": "schemas/config.json"}`, `*` sans franchir un dossier, `**` en franchissant). Un schéma est un
   fichier ou une adresse `https://`, lue une fois puis gardée sept jours à côté de l'état de Kiln : seule l'adresse du
-  schéma part sur le réseau, jamais le contenu du fichier. Les méta-schémas `json-schema.org` sont ignorés. Suit le
+  schéma part sur le réseau, jamais le contenu du fichier. Hors d'un projet approuvé, seul le catalogue SchemaStore est
+interrogé. Les méta-schémas `json-schema.org` sont ignorés. Suit le
   réglage « Analyser avec le linter du projet » et se met à jour après une pause de frappe. Vérifié à l'écran avec un
   schéma local (JSON, YAML) et une erreur TOML ; la lecture par `https://` n'a pas été essayée.
 - **Un seul test** (⌃⇧R, ou ⇧⌘A « Lancer le test sous le curseur ») : Rust dans le panneau Tests, et dans le panneau
@@ -738,8 +756,8 @@ cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings
 `cargo xwin clippy --target x86_64-pc-windows-msvc --workspace --all-targets`. Le logo (dans `assets/`) reprend le style de SkollN et
 d'Alume : un K de lumière cyan sur verre bleu nuit.
 
-`RSDEV_DEMO` (versions de développement) rejoue des gestes au démarrage. Avec `--features capture`, la commande `shot`
-enregistre une image de la fenêtre, même écran verrouillé. Les commandes sont dans `crates/rsdev-app/src/demo.rs`.
+Avec `--features capture` (jamais dans une version publiée), `RSDEV_DEMO` rejoue des gestes au démarrage et la commande
+`shot` enregistre une image de la fenêtre, même écran verrouillé. Les commandes sont dans `crates/rsdev-app/src/demo.rs`.
 
 ```bash
 RSDEV_DEMO="wait:2;key:cmd-p;wait:1;shot:/tmp/palette.png" cargo run -p rsdev-app --features capture -- .

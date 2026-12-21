@@ -188,9 +188,22 @@ impl Remote {
     }
 }
 
-/// Le miroir dont `root` fait partie : lu dans `.kiln/remote.json`.
+/// Un nom d'hôte ou un alias SSH, qui ne peut pas passer pour une option ni contenir de commande.
+pub fn valid_host(host: &str) -> bool {
+    !host.is_empty()
+        && !host.starts_with('-')
+        && host
+            .chars()
+            .all(|c| c.is_alphanumeric() || "._-@:[]%".contains(c))
+}
+
+/// Le dossier distant que `root` reflète : lu dans son `.kiln/remote.json`, seulement si `root` est bien le miroir que
+/// Kiln en a fait. Le même fichier dans un dépôt cloné ne désigne aucun serveur.
 pub fn load(root: &Path) -> Option<Remote> {
-    serde_json::from_str(&std::fs::read_to_string(root.join(".kiln/remote.json")).ok()?).ok()
+    let text = std::fs::read_to_string(root.join(".kiln/remote.json")).ok()?;
+    let remote: Remote = serde_json::from_str(&text).ok()?;
+    let real = |path: &Path| crate::platform::canonical(path).ok();
+    (valid_host(&remote.host) && real(&remote.mirror())? == real(root)?).then_some(remote)
 }
 
 pub fn save(root: &Path, remote: &Remote) -> Result<(), String> {
@@ -232,8 +245,8 @@ fn remote_path(path: &str) -> String {
 fn ssh(host: &str, command: &str) -> Result<String, String> {
     let output = crate::platform::command("ssh")
         .args(ssh_options(true))
-        .arg(host)
         .arg("--")
+        .arg(host)
         .arg(command)
         .stdin(Stdio::null())
         .output()
@@ -312,6 +325,9 @@ fn transferred(stats: &str) -> usize {
 /// Copie le dossier distant dans le miroir (sans rien supprimer des changements locaux). Renvoie le nombre de fichiers
 /// reçus.
 pub fn pull(remote: &Remote) -> Result<usize, String> {
+    if !valid_host(&remote.host) {
+        return Err(format!("nom d'hôte refusé : {}", remote.host));
+    }
     let mirror = remote.mirror();
     std::fs::create_dir_all(&mirror).map_err(|e| e.to_string())?;
     let mut args = remote.excludes();
@@ -347,6 +363,7 @@ pub fn push_all(remote: &Remote) -> Result<usize, String> {
 pub fn terminal(host: &str, path: Option<&str>) -> (String, Vec<String>) {
     let mut args = ssh_options(false);
     args.push("-t".into());
+    args.push("--".into());
     args.push(host.to_owned());
     if let Some(path) = path {
         args.push(format!(
@@ -360,8 +377,8 @@ pub fn terminal(host: &str, path: Option<&str>) -> (String, Vec<String>) {
 /// Une commande à lancer sur le serveur, dans le dossier du projet, comme une tâche.
 pub fn task(remote: &Remote, command: &str) -> Task {
     let mut args = ssh_options(true);
-    args.push(remote.host.clone());
     args.push("--".into());
+    args.push(remote.host.clone());
     args.push(format!("cd {} && {command}", remote_path(&remote.path)));
     Task {
         dir: None,
@@ -508,18 +525,30 @@ mod tests {
     }
 
     #[test]
-    fn the_remote_link_is_saved_in_the_mirror() {
-        let dir = std::env::temp_dir().join(format!("kiln-remote-link-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        assert!(load(&dir).is_none());
+    fn the_remote_link_is_read_in_its_mirror_only() {
         let remote = Remote {
-            host: "dev".into(),
-            path: "/home/x/app".into(),
-            exclude: vec!["data/".into()],
+            host: format!("essai-{}", std::process::id()),
+            path: "/srv/app".into(),
+            exclude: Vec::new(),
         };
-        save(&dir, &remote).unwrap();
-        assert_eq!(load(&dir), Some(remote));
-        let _ = std::fs::remove_dir_all(&dir);
+        // Le même fichier dans un dépôt cloné ne désigne rien.
+        let cloned = tempfile::tempdir().unwrap();
+        save(cloned.path(), &remote).unwrap();
+        assert!(load(cloned.path()).is_none());
+        let mirror = remote.mirror();
+        assert!(load(&mirror).is_none());
+        save(&mirror, &remote).unwrap();
+        assert_eq!(load(&mirror), Some(remote));
+        let _ = std::fs::remove_dir_all(&mirror);
+    }
+
+    #[test]
+    fn a_host_cannot_be_an_option_or_a_command() {
+        for host in ["prod", "ada@10.0.0.2", "[::1]", "serveur-1.exemple.test"] {
+            assert!(valid_host(host), "{host}");
+        }
+        for host in ["", "-oProxyCommand=id", "a b", "a;id", "$(id)", "a/b"] {
+            assert!(!valid_host(host), "{host}");
+        }
     }
 }

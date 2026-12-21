@@ -4,7 +4,7 @@ use std::path::Path;
 
 /// Lance `git` et rend sa première ligne utile, ou son message d'erreur.
 fn run(root: &Path, args: &[&str]) -> Result<String, String> {
-    let output = crate::platform::command("git")
+    let output = crate::trust::git(root)
         .arg("-C")
         .arg(root)
         .args(args)
@@ -114,7 +114,7 @@ pub fn has_conflict(text: &str) -> bool {
 
 /// Sortie complète de `git` (stdout puis stderr), succès ou échec.
 fn run_full(root: &Path, args: &[&str]) -> Result<String, String> {
-    let output = crate::platform::command("git")
+    let output = crate::trust::git(root)
         .arg("-C")
         .arg(root)
         .args(args)
@@ -289,7 +289,7 @@ impl ConflictKind {
 
 /// Les fichiers qui attendent encore une résolution.
 pub fn conflicts(root: &Path) -> Vec<(String, ConflictKind)> {
-    let Ok(output) = crate::platform::command("git")
+    let Ok(output) = crate::trust::git(root)
         .arg("-C")
         .arg(root)
         .args(["status", "--porcelain=v1", "-z", "--untracked-files=no"])
@@ -447,7 +447,7 @@ pub fn preview(root: &Path, branch: &str) -> Result<Preview, String> {
     let mut conflicts = Vec::new();
     if incoming > 0 && outgoing > 0 {
         // Sans `--write-tree` (Git < 2.38) la simulation n'existe pas : on n'annonce rien.
-        let output = crate::platform::command("git")
+        let output = crate::trust::git(root)
             .arg("-C")
             .arg(root)
             .args([

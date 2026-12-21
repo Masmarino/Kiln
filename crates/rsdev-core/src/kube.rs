@@ -3,6 +3,7 @@
 //! Rien ne change sans geste : lister ne fait que lire, et la suppression d'un pod demande une confirmation.
 
 use std::process::Stdio;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use serde_json::Value;
 
@@ -24,10 +25,10 @@ pub struct Pod {
 
 /// L'âge d'un instant RFC 3339 par rapport à `now` (secondes Unix), au plus grand des jours, heures, minutes, secondes.
 pub fn age(created: &str, now: i64) -> String {
-    let Ok(created) = chrono::DateTime::parse_from_rfc3339(created) else {
+    let Ok(created) = OffsetDateTime::parse(created, &Rfc3339) else {
         return "?".into();
     };
-    let seconds = (now - created.timestamp()).max(0);
+    let seconds = (now - created.unix_timestamp()).max(0);
     match seconds {
         s if s >= 86_400 => format!("{}d", s / 86_400),
         s if s >= 3_600 => format!("{}h", s / 3_600),

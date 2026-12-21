@@ -195,6 +195,7 @@ fn step(name: &str, value: &str, frame: &Entity<Frame>, window: &mut Window, cx:
                 palette.update(cx, |palette, cx| palette.set_query(value, window, cx));
             }
         }
+        "trust" => this.set_trust(true, cx),
         "run" => this.run_named(Some(value), cx),
         "term" => {
             this.toggle_terminal(window, cx);

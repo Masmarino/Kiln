@@ -267,6 +267,10 @@ impl Workspace {
         let Some(root) = self.root.clone() else {
             return self.report("Ouvrez d'abord un projet", cx);
         };
+        self.refresh_trust(cx);
+        if !self.allowed("le débogueur", cx) {
+            return self.report_untrusted(cx);
+        }
         // Rust par `lldb-dap` ; sinon Node, Python, Java ou Go, pour le fichier ouvert ou le point d'entrée du projet.
         let active = self.active_path();
         // Un fichier Rust ouvert vise son projet Cargo, où qu'il soit sous la racine.
@@ -379,12 +383,16 @@ impl Workspace {
             {
                 return;
             }
+            // Delve compile là puis exécute : un dossier privé, et un nom par instance de Kiln.
+            let go_output = rsdev_core::platform::private_data_dir("debogage")
+                .map(|dir| dir.join(format!("go-{}", std::process::id())));
+            let Ok(go_output) = go_output else { return };
             // La réponse n'arrive qu'une fois les points d'arrêt posés : ne pas l'attendre ici.
             let launch = session.request(
                 "launch",
                 match adapter_id {
                     "go" => json!({"mode": "debug", "program": program, "cwd": root,
-                    "output": std::env::temp_dir().join("kiln-go-debug")}),
+                    "output": go_output}),
                     _ => json!({"program": program, "cwd": root, "initCommands": commands}),
                 },
             );

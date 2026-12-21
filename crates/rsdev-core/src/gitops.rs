@@ -16,7 +16,7 @@ fn run(top: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 fn run_with(top: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String, String> {
-    let output = crate::platform::command("git")
+    let output = crate::trust::git(top)
         .arg("-C")
         .arg(top)
         .args(args)

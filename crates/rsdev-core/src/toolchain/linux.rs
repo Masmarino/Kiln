@@ -30,7 +30,7 @@ pub const TOOLS: &[Tool] = &[
         probes: &[Runs("rustc", &["--version"]), Runs("cargo", &["--version"])],
         needs: &["base"],
         commands: &[
-            r#"command -v rustup >/dev/null 2>&1 || curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y"#,
+            r#"command -v rustup >/dev/null 2>&1 || { case $(dpkg --print-architecture) in arm64) t=aarch64 h=62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125 ;; *) t=x86_64 h=dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13 ;; esac && work=$(mktemp -d) && curl --proto '=https' --tlsv1.2 -fL -o "$work/rustup-init" https://static.rust-lang.org/rustup/archive/1.29.4/$t-unknown-linux-gnu/rustup-init && echo "$h  $work/rustup-init" | sha256sum -c - && chmod +x "$work/rustup-init" && "$work/rustup-init" -y && rm -rf "${work:?}"; }"#,
             r#"rustc --version >/dev/null 2>&1 || rustup default stable"#,
         ],
     },
@@ -67,8 +67,10 @@ pub const TOOLS: &[Tool] = &[
         probes: &[Runs("node", &["--version"]), Program("npm")],
         needs: &["base"],
         commands: &[
-            r#"curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -"#,
-            r#"sudo apt-get install -y nodejs"#,
+            r#"sudo apt-get install -y ca-certificates curl gnupg && sudo install -d -m 755 /etc/apt/keyrings"#,
+            r#"curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | sudo gpg --dearmor --yes -o /etc/apt/keyrings/nodesource.gpg"#,
+            r#"echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main" | sudo tee /etc/apt/sources.list.d/nodesource.list >/dev/null"#,
+            r#"sudo apt-get update && sudo apt-get install -y nodejs"#,
         ],
     },
     Tool {
@@ -77,7 +79,9 @@ pub const TOOLS: &[Tool] = &[
         purpose: "Complétion et erreurs des fichiers .ts, .tsx, .js, .jsx",
         probes: &[Program("typescript-language-server")],
         needs: &["node"],
-        commands: &[r#"sudo npm install -g typescript-language-server typescript@5"#],
+        commands: &[
+            r#"npm install -g --prefix "$HOME/.local" typescript-language-server@6.1.0 typescript@5.9.3"#,
+        ],
     },
     Tool {
         id: "angular",
@@ -85,7 +89,7 @@ pub const TOOLS: &[Tool] = &[
         purpose: "Complétion dans les gabarits Angular",
         probes: &[Program("ngserver")],
         needs: &["node"],
-        commands: &[r#"sudo npm install -g @angular/language-server"#],
+        commands: &[r#"npm install -g --prefix "$HOME/.local" @angular/language-server@22.3.4"#],
     },
     Tool {
         id: "vue",
@@ -93,7 +97,9 @@ pub const TOOLS: &[Tool] = &[
         purpose: "Complétion et erreurs des fichiers .vue",
         probes: &[Program("vue-language-server")],
         needs: &["node"],
-        commands: &[r#"sudo npm install -g @vue/language-server@2.2.10 typescript@5"#],
+        commands: &[
+            r#"npm install -g --prefix "$HOME/.local" @vue/language-server@2.2.10 typescript@5.9.3"#,
+        ],
     },
     Tool {
         id: "svelte",
@@ -101,7 +107,7 @@ pub const TOOLS: &[Tool] = &[
         purpose: "Complétion et erreurs des fichiers .svelte",
         probes: &[Program("svelteserver")],
         needs: &["node"],
-        commands: &[r#"sudo npm install -g svelte-language-server"#],
+        commands: &[r#"npm install -g --prefix "$HOME/.local" svelte-language-server@0.19.2"#],
     },
     Tool {
         id: "js-tools",
@@ -109,7 +115,9 @@ pub const TOOLS: &[Tool] = &[
         purpose: "Formater et analyser JavaScript et TypeScript",
         probes: &[Program("prettier"), Program("eslint"), Program("biome")],
         needs: &["node"],
-        commands: &[r#"sudo npm install -g prettier eslint @biomejs/biome"#],
+        commands: &[
+            r#"npm install -g --prefix "$HOME/.local" prettier@3.10.3 eslint@10.17.0 @biomejs/biome@2.6.11"#,
+        ],
     },
     Tool {
         id: "packagers",
@@ -117,7 +125,7 @@ pub const TOOLS: &[Tool] = &[
         purpose: "Les projets qui les utilisent",
         probes: &[Program("pnpm"), Program("yarn")],
         needs: &["node"],
-        commands: &[r#"sudo npm install -g pnpm yarn"#],
+        commands: &[r#"npm install -g --prefix "$HOME/.local" pnpm@12.30.1 yarn@1.22.22"#],
     },
     Tool {
         id: "pyright",
@@ -125,7 +133,7 @@ pub const TOOLS: &[Tool] = &[
         purpose: "Complétion et types du Python",
         probes: &[Program("pyright-langserver")],
         needs: &["node"],
-        commands: &[r#"sudo npm install -g pyright"#],
+        commands: &[r#"npm install -g --prefix "$HOME/.local" pyright@1.1.414"#],
     },
     Tool {
         id: "bun",
@@ -133,7 +141,9 @@ pub const TOOLS: &[Tool] = &[
         purpose: "Les projets qui l’utilisent",
         probes: &[Program("bun")],
         needs: &["base"],
-        commands: &[r#"curl -fsSL https://bun.sh/install | bash"#],
+        commands: &[
+            r#"case $(dpkg --print-architecture) in arm64) a=aarch64 h=24f0230bcb70747cf48920197a22ba4e057d67636381a3a764b6a77f7062f159 ;; *) a=x64 h=a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e ;; esac && work=$(mktemp -d) && curl -fL -o "$work/bun.zip" https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-$a.zip && echo "$h  $work/bun.zip" | sha256sum -c - && unzip -oq "$work/bun.zip" -d "$work" && mkdir -p "$HOME/.bun/bin" && install -m 755 "$work/bun-linux-$a/bun" "$HOME/.bun/bin/bun" && rm -rf "${work:?}""#,
+        ],
     },
     Tool {
         id: "python-tools",
@@ -164,7 +174,7 @@ pub const TOOLS: &[Tool] = &[
         probes: &[Program("jdtls")],
         needs: &["jdk"],
         commands: &[
-            r#"mkdir -p "$HOME/.local/share/jdtls" "$HOME/.local/bin" && curl -fL https://download.eclipse.org/jdtls/snapshots/jdt-language-server-latest.tar.gz | tar -xz -C "$HOME/.local/share/jdtls" && ln -sf "$HOME/.local/share/jdtls/bin/jdtls" "$HOME/.local/bin/jdtls""#,
+            r#"work=$(mktemp -d) && curl -fL -o "$work/jdtls.tar.gz" https://download.eclipse.org/jdtls/milestones/1.64.0/jdt-language-server-1.64.0-202612071418.tar.gz && echo "3621cbc4649c676873676bfde8bcf07bf3ed08da19e04bd98ab8aff5debdf6fd  $work/jdtls.tar.gz" | sha256sum -c - && mkdir -p "$HOME/.local/share/jdtls" "$HOME/.local/bin" && tar -xzf "$work/jdtls.tar.gz" -C "$HOME/.local/share/jdtls" && ln -sf "$HOME/.local/share/jdtls/bin/jdtls" "$HOME/.local/bin/jdtls" && rm -rf "${work:?}""#,
         ],
     },
     Tool {
@@ -174,7 +184,7 @@ pub const TOOLS: &[Tool] = &[
         probes: &[Program("kotlin-language-server")],
         needs: &["jdk"],
         commands: &[
-            r#"work=$(mktemp -d) && curl -fL -o "$work/server.zip" https://github.com/fwcd/kotlin-language-server/releases/latest/download/server.zip && mkdir -p "$HOME/.local/share/kotlin-language-server" "$HOME/.local/bin" && unzip -oq "$work/server.zip" -d "$HOME/.local/share/kotlin-language-server" && ln -sf "$HOME/.local/share/kotlin-language-server/server/bin/kotlin-language-server" "$HOME/.local/bin/kotlin-language-server" && rm -rf "${work:?}""#,
+            r#"work=$(mktemp -d) && curl -fL -o "$work/server.zip" https://github.com/fwcd/kotlin-language-server/releases/download/1.3.13/server.zip && mkdir -p "$HOME/.local/share/kotlin-language-server" "$HOME/.local/bin" && unzip -oq "$work/server.zip" -d "$HOME/.local/share/kotlin-language-server" && ln -sf "$HOME/.local/share/kotlin-language-server/server/bin/kotlin-language-server" "$HOME/.local/bin/kotlin-language-server" && rm -rf "${work:?}""#,
         ],
     },
     Tool {
@@ -184,8 +194,8 @@ pub const TOOLS: &[Tool] = &[
         probes: &[Runs("go", &["version"]), Program("gopls"), Program("dlv")],
         needs: &["base"],
         commands: &[
-            r#"command -v go >/dev/null 2>&1 || [ -x /usr/local/go/bin/go ] || { v=$(curl -fsSL "https://go.dev/VERSION?m=text" | head -1) && curl -fsSL "https://go.dev/dl/$v.linux-$(dpkg --print-architecture).tar.gz" | sudo tar -xz -C /usr/local; }"#,
-            r#"export PATH="$PATH:/usr/local/go/bin" && go install golang.org/x/tools/gopls@latest && go install github.com/go-delve/delve/cmd/dlv@latest"#,
+            r#"command -v go >/dev/null 2>&1 || [ -x /usr/local/go/bin/go ] || { case $(dpkg --print-architecture) in arm64) a=arm64 h=6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb ;; *) a=amd64 h=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91 ;; esac && work=$(mktemp -d) && curl -fL -o "$work/go.tar.gz" https://go.dev/dl/go1.27.5.linux-$a.tar.gz && echo "$h  $work/go.tar.gz" | sha256sum -c - && sudo tar -xzf "$work/go.tar.gz" -C /usr/local && rm -rf "${work:?}"; }"#,
+            r#"export PATH="$PATH:/usr/local/go/bin" && go install golang.org/x/tools/gopls@v0.25.0 && go install github.com/go-delve/delve/cmd/dlv@v1.28.0"#,
         ],
     },
     Tool {
@@ -195,7 +205,7 @@ pub const TOOLS: &[Tool] = &[
         probes: &[Runs("dotnet", &["--version"])],
         needs: &["base"],
         commands: &[
-            r#"curl -fsSL https://dot.net/v1/dotnet-install.sh | bash -s -- --channel LTS"#,
+            r#"case $(dpkg --print-architecture) in arm64) a=arm64 h=edd11c67120c01ca567547f5eaf018fbff6dad7f3bf09b2528b81f4e52c99aec931be3a486552578b988937ef3fabf7a097e9d9fdc91473c79503ae3cee8d7bb ;; *) a=x64 h=04194d97c08e371b9a91fa0617ad23dc6b228d3f7c776201c01af1433d569f95f3f30c88c6617c3bbc70f54eb8b4c4333a8b02bdb3ec80fb684dce54e2a37da5 ;; esac && work=$(mktemp -d) && curl -fL -o "$work/sdk.tar.gz" https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.405/dotnet-sdk-10.0.405-linux-$a.tar.gz && echo "$h  $work/sdk.tar.gz" | sha512sum -c - && mkdir -p "$HOME/.dotnet" && tar -xzf "$work/sdk.tar.gz" -C "$HOME/.dotnet" && rm -rf "${work:?}""#,
         ],
     },
     Tool {
@@ -216,7 +226,7 @@ pub const TOOLS: &[Tool] = &[
         needs: &["base"],
         commands: &[
             r#"sudo apt-get install -y php-cli php-mbstring php-xml"#,
-            r#"mkdir -p "$HOME/.local/bin" && curl -fL -o "$HOME/.local/bin/phpactor" https://github.com/phpactor/phpactor/releases/latest/download/phpactor.phar && chmod +x "$HOME/.local/bin/phpactor""#,
+            r#"work=$(mktemp -d) && curl -fL -o "$work/phpactor" https://github.com/phpactor/phpactor/releases/download/2026.11.22.0/phpactor.phar && echo "1ae84e18348754a94ad28b14d3ec341aded0d2c082be61e155bc33fc42690659  $work/phpactor" | sha256sum -c - && mkdir -p "$HOME/.local/bin" && install -m 755 "$work/phpactor" "$HOME/.local/bin/phpactor" && rm -rf "${work:?}""#,
         ],
     },
     Tool {
@@ -227,7 +237,7 @@ pub const TOOLS: &[Tool] = &[
         needs: &["jdk"],
         commands: &[
             r#"sudo apt-get install -y maven"#,
-            r#"command -v gradle >/dev/null 2>&1 || { work=$(mktemp -d) && curl -fL -o "$work/gradle.zip" https://services.gradle.org/distributions/gradle-8.14-bin.zip && mkdir -p "$HOME/.local/share" "$HOME/.local/bin" && unzip -oq "$work/gradle.zip" -d "$HOME/.local/share" && ln -sf "$HOME/.local/share/gradle-8.14/bin/gradle" "$HOME/.local/bin/gradle" && rm -rf "${work:?}"; }"#,
+            r#"command -v gradle >/dev/null 2>&1 || { work=$(mktemp -d) && curl -fL -o "$work/gradle.zip" https://services.gradle.org/distributions/gradle-8.14-bin.zip && echo "61ad310d3c7d3e5da131b76bbf22b5a4c0786e9d892dae8c1658d4b484de3caa  $work/gradle.zip" | sha256sum -c - && mkdir -p "$HOME/.local/share" "$HOME/.local/bin" && unzip -oq "$work/gradle.zip" -d "$HOME/.local/share" && ln -sf "$HOME/.local/share/gradle-8.14/bin/gradle" "$HOME/.local/bin/gradle" && rm -rf "${work:?}"; }"#,
         ],
     },
     Tool {
@@ -256,7 +266,7 @@ pub const TOOLS: &[Tool] = &[
         probes: &[Program("kubectl")],
         needs: &["base"],
         commands: &[
-            r#"mkdir -p "$HOME/.local/bin" && curl -fL -o "$HOME/.local/bin/kubectl" "https://dl.k8s.io/release/$(curl -fsSL https://dl.k8s.io/release/stable.txt)/bin/linux/$(dpkg --print-architecture)/kubectl" && chmod +x "$HOME/.local/bin/kubectl""#,
+            r#"case $(dpkg --print-architecture) in arm64) a=arm64 h=221b7e17e75568a6b65f8c73e8c2db5392784c0083328b83e9c80e603817eee0 ;; *) a=amd64 h=1926169e7cc6b4db41157ea544fb523ef2bf610602d2685839e5628fea9c6cdd ;; esac && work=$(mktemp -d) && curl -fL -o "$work/kubectl" https://dl.k8s.io/release/v1.38.0/bin/linux/$a/kubectl && echo "$h  $work/kubectl" | sha256sum -c - && mkdir -p "$HOME/.local/bin" && install -m 755 "$work/kubectl" "$HOME/.local/bin/kubectl" && rm -rf "${work:?}""#,
         ],
     },
     Tool {
@@ -285,3 +295,24 @@ pub const TOOLS: &[Tool] = &[
 )"#],
     },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::TOOLS;
+
+    #[test]
+    fn nothing_downloaded_is_run_without_a_check() {
+        for command in TOOLS.iter().flat_map(|t| t.commands) {
+            // Ce qui suit un tube : jamais un interpréteur ni `tar`, qui agiraient avant toute vérification.
+            for after in command.split('|').skip(1) {
+                let mut words = after
+                    .split_whitespace()
+                    .skip_while(|w| *w == "sudo" || *w == "-E");
+                let program = words.next().unwrap_or("");
+                assert!(!matches!(program, "sh" | "bash" | "tar"), "{command}");
+            }
+            assert!(!command.contains("sudo npm"), "{command}");
+            assert!(!command.contains("/latest/download/"), "{command}");
+        }
+    }
+}

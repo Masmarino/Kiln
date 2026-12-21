@@ -19,6 +19,8 @@ pub(super) struct ToolsScreen {
 
 impl Workspace {
     /// Ce qui se fait une fois l'application ouverte par une personne (jamais dans les essais).
+    // Ne sert qu'aux gestes rejoués (`demo.rs`).
+    #[cfg_attr(not(feature = "capture"), allow(dead_code))]
     pub(crate) fn started(&mut self, cx: &mut Context<Self>) {
         let new_tool = toolchain::TOOLS
             .iter()
@@ -47,6 +49,8 @@ impl Workspace {
     }
 
     /// Au premier lancement, et quand Kiln se met à demander un nouvel outil : montrer la fenêtre s'il en manque un.
+    // Ne sert qu'aux gestes rejoués (`demo.rs`).
+    #[cfg_attr(not(feature = "capture"), allow(dead_code))]
     pub(super) fn offer_tools(&mut self, cx: &mut Context<Self>) {
         let found = cx.background_spawn(async { toolchain::status() });
         cx.spawn(async move |this, cx| {

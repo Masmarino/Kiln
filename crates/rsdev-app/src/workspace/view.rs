@@ -1251,6 +1251,7 @@ impl Render for Workspace {
             .relative()
             .child(self.render_title(cx))
             .children(self.render_projects(cx).filter(|_| !self.zen))
+            .children(self.render_trust_bar(cx))
             .children(self.render_operation_bar(cx))
             .child(
                 h_flex()

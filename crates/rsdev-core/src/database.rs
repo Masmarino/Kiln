@@ -396,7 +396,10 @@ fn row_condition(
             .iter()
             .position(|c| c == key)
             .ok_or_else(|| format!("La colonne « {key} » de la clé n'est pas affichée"))?;
-        conditions.push(format!("{} = {}", quote(key), literal(&row[at], table)));
+        let value = row
+            .get(at)
+            .ok_or("Ligne incomplète : relancez la requête")?;
+        conditions.push(format!("{} = {}", quote(key), literal(value, table)));
     }
     Ok(conditions.join(" AND "))
 }
@@ -638,21 +641,69 @@ pub fn is_read(sql: &str) -> bool {
 
 /// Ce qu'on refuse d'écrire sans confirmation : effacer ou modifier toute une table d'un coup.
 pub fn check_write(sql: &str) -> Result<(), String> {
-    for statement in split(sql) {
+    for statement in bare(sql).split(';') {
         let lower = statement.to_ascii_lowercase();
         let words: Vec<&str> = lower
             .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
             .filter(|w| !w.is_empty())
             .collect();
-        let first = words.first().copied().unwrap_or("");
-        if matches!(first, "update" | "delete") && !words.contains(&"where") {
+        // Après un `WITH`, le verbe vient plus loin ; `INSERT … DO UPDATE` reste un `INSERT`.
+        let verb = match words.first() {
+            Some(&"with") => words
+                .iter()
+                .find(|w| matches!(**w, "select" | "insert" | "update" | "delete")),
+            first => first,
+        };
+        if let Some(&verb @ ("update" | "delete")) = verb
+            && !words.contains(&"where")
+        {
             return Err(format!(
                 "{} sans WHERE touche toutes les lignes : ajoutez WHERE true si c'est voulu",
-                first.to_uppercase()
+                verb.to_uppercase()
             ));
         }
     }
     Ok(())
+}
+
+/// Le texte sans ses commentaires, chaînes, identifiants entre guillemets ni parenthèses : seuls restent les mots de
+/// l'instruction elle-même. Le `WHERE` d'une sous-requête ne borne pas l'écriture qui l'entoure.
+fn bare(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len());
+    let mut chars = sql.chars().peekable();
+    let mut depth = 0usize;
+    while let Some(c) = chars.next() {
+        match c {
+            '-' if chars.peek() == Some(&'-') => {
+                chars.by_ref().find(|&c| c == '\n');
+                out.push(' ');
+            }
+            '/' if chars.peek() == Some(&'*') => {
+                chars.next();
+                let mut star = false;
+                for c in chars.by_ref() {
+                    if star && c == '/' {
+                        break;
+                    }
+                    star = c == '*';
+                }
+                out.push(' ');
+            }
+            '\'' | '"' | '`' | '[' => {
+                let end = if c == '[' { ']' } else { c };
+                chars.by_ref().find(|&c| c == end);
+                out.push(' ');
+            }
+            '(' => {
+                depth += 1;
+                out.push(' ');
+            }
+            ')' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Les instructions d'un texte, séparées par des points-virgules hors des chaînes.
@@ -764,13 +815,22 @@ pub fn query(database: &Path, sql: &str) -> Result<Grid, String> {
     if sql.starts_with('.') {
         return Err("Seul le SQL est accepté".into());
     }
+    // Des séparateurs tirés au sort : une valeur de la base ne peut pas les contenir et décaler les colonnes.
+    // Courts : `sqlite3` 3.50 coupe un séparateur à 19 caractères.
+    let mark = uuid::Uuid::new_v4().simple().to_string();
+    let mark = &mark[..12];
+    let (field, row) = (format!("|{mark}|"), format!("~{mark}~"));
     let mut child = sqlite(
         database,
         &[
             "-batch",
             "-safe",
             "-readonly",
-            "-ascii",
+            "-list",
+            "-separator",
+            &field,
+            "-newline",
+            &row,
             "-header",
             "-nullvalue",
             "NULL",
@@ -796,14 +856,14 @@ pub fn query(database: &Path, sql: &str) -> Result<Grid, String> {
     if !status.success() && !cut {
         return Err(errors.trim().to_owned());
     }
-    Ok(parse(&text(&output), cut))
+    Ok(parse(&text(&output), &field, &row, cut))
 }
 
-/// Le mode `-ascii` sépare les champs par U+001F et les lignes par U+001E.
-fn parse(output: &str, cut: bool) -> Grid {
+/// Découpe la sortie de `sqlite3` selon les séparateurs qu'on lui a donnés.
+fn parse(output: &str, field: &str, row: &str, cut: bool) -> Grid {
     let mut lines = output
-        .split_terminator('\u{1e}')
-        .map(|line| line.split('\u{1f}').map(str::to_owned).collect());
+        .split_terminator(row)
+        .map(|line| line.split(field).map(str::to_owned).collect());
     let columns = lines.next().unwrap_or_default();
     let rows: Vec<Vec<String>> = lines.by_ref().take(MAX_ROWS).collect();
     let truncated = cut || lines.next().is_some();
@@ -1202,6 +1262,23 @@ mod tests {
         assert!(check_write("DELETE FROM t WHERE id = 1").is_ok());
         assert!(check_write("DELETE FROM t WHERE true").is_ok());
         assert!(check_write("INSERT INTO t VALUES (';delete')").is_ok());
+        for sql in [
+            "-- nettoyage\nDELETE FROM clients",
+            "/* tout */ delete from clients",
+            "UPDATE t SET note='where'",
+            "DELETE FROM \"where\"",
+            "update t set a = (select b from u where u.id = 1)",
+            "with vieux as (select 1) delete from t",
+        ] {
+            assert!(check_write(sql).is_err(), "{sql}");
+        }
+        for sql in [
+            "-- where\nDELETE FROM t WHERE id = 1",
+            "INSERT INTO t VALUES (1) ON CONFLICT (id) DO UPDATE SET a = 2",
+            "with x as (select 1) select * from t",
+        ] {
+            assert!(check_write(sql).is_ok(), "{sql}");
+        }
         assert!(is_read(" (SELECT 1)") && is_read("pragma x") && !is_read("drop table t"));
     }
 

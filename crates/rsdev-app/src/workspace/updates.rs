@@ -22,6 +22,8 @@ fn updates_dir(store: Option<&Path>) -> PathBuf {
 
 impl Workspace {
     /// Une fois par lancement, sans rien dire tant qu'il n'y a rien de prêt.
+    // Ne sert qu'aux gestes rejoués (`demo.rs`).
+    #[cfg_attr(not(feature = "capture"), allow(dead_code))]
     pub(super) fn check_update_quietly(&mut self, cx: &mut Context<Self>) {
         static DONE: AtomicBool = AtomicBool::new(false);
         if self.state.no_update_check

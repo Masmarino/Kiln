@@ -11,6 +11,16 @@ fn open<'a>(
     cx: &'a mut TestAppContext,
     root: &Path,
 ) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+    let (workspace, cx) = open_untrusted(cx, root);
+    workspace.update(cx, |this, cx| this.set_trust(true, cx));
+    (workspace, cx)
+}
+
+/// Le projet tel qu'on vient de le cloner : rien de lui ne peut être lancé.
+fn open_untrusted<'a>(
+    cx: &'a mut TestAppContext,
+    root: &Path,
+) -> (Entity<Workspace>, &'a mut VisualTestContext) {
     cx.update(gpui_kit::init);
     let root = root.to_path_buf();
     cx.add_window_view(|window, cx| Workspace::new(Some(root), window, cx))
@@ -266,6 +276,65 @@ fn enter_keeps_a_crlf_file_in_crlf(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(fs::read_to_string(&file).unwrap(), "un\r\nneuf\r\ndeux\r\n");
     workspace.update_in(cx, |this, _, _| assert!(!this.tabs[this.active].modified));
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_project_runs_nothing_until_it_is_trusted(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (_dir, root) = project();
+    let bin = root.join("node_modules/.bin");
+    fs::create_dir_all(&bin).unwrap();
+    let ran = root.join("lance");
+    let linter = bin.join("eslint");
+    fs::write(
+        &linter,
+        format!("#!/bin/sh\ntouch '{}'\necho '[]'\n", ran.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&linter, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(root.join(".eslintrc.json"), "{}").unwrap();
+    let file = root.join("index.js");
+    fs::write(&file, "let a = 1\n").unwrap();
+    cx.executor().allow_parking();
+
+    let (workspace, cx) = open_untrusted(cx, &root);
+    workspace.update_in(cx, |this, window, cx| {
+        this.open_file(file.clone(), window, cx);
+    });
+    cx.run_until_parked();
+    workspace.update_in(cx, |this, window, cx| {
+        this.save(&Save, window, cx);
+        this.run_task(
+            rsdev_core::task::Task {
+                dir: None,
+                label: "essai".into(),
+                program: linter.to_string_lossy().into_owned(),
+                args: Vec::new(),
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert!(!ran.exists(), "rien du projet n'a tourné");
+    workspace.update_in(cx, |this, _, _| {
+        assert!(!this.trusted && this.servers.is_empty());
+        assert!(
+            this.blocked.iter().any(|b| b == "ESLint"),
+            "{:?}",
+            this.blocked
+        );
+    });
+
+    workspace.update_in(cx, |this, _, cx| this.set_trust(true, cx));
+    cx.run_until_parked();
+    assert!(ran.exists(), "approuvé, le linter tourne");
+
+    // Un greffon apparu après l'accord le remet en cause.
+    fs::create_dir_all(root.join(".kiln/plugins/p")).unwrap();
+    fs::write(root.join(".kiln/plugins/p/kiln-plugin.json"), "{}").unwrap();
+    workspace.update_in(cx, |this, window, cx| this.refresh_from_disk(window, cx));
+    workspace.update_in(cx, |this, _, _| assert!(!this.trusted));
 }
 
 #[gpui_kit::test]

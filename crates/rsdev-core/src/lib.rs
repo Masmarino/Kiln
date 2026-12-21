@@ -51,5 +51,6 @@ pub mod task;
 pub mod terminal;
 pub mod testing;
 pub mod toolchain;
+pub mod trust;
 pub mod update;
 pub mod workspace;

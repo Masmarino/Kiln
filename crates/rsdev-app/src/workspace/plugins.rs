@@ -17,11 +17,7 @@ const ERROR: &str = "\u{1}erreur";
 impl Workspace {
     /// Relit les greffons de l'utilisateur et, si on lui fait confiance, ceux du projet.
     pub(super) fn load_plugins(&mut self) {
-        let trusted = self
-            .root
-            .as_ref()
-            .is_some_and(|root| self.state.trusted_plugins.contains(root));
-        let (plugins, errors) = plugins::load(self.root.as_deref(), trusted);
+        let (plugins, errors) = plugins::load(self.root.as_deref(), self.trusted);
         plugins::register_servers(&plugins);
         self.plugins = plugins;
         self.plugin_errors = errors;
@@ -54,6 +50,8 @@ impl Workspace {
         let Some(root) = self.root.clone() else {
             return;
         };
+        // Un greffon modifié depuis l'accord (un `git pull`) ne s'exécute pas.
+        self.refresh_trust(cx);
         let ctx = plugins::Context {
             project: root.clone(),
             file: Some(path.to_path_buf()),
@@ -140,14 +138,14 @@ impl Workspace {
         if let Some(root) = &self.root {
             let count = plugins::project_count(root);
             if count > 0 {
-                let (title, detail) = if self.state.trusted_plugins.contains(root) {
+                let (title, detail) = if self.trusted {
                     (
-                        "Ne plus faire confiance aux greffons de ce projet".to_owned(),
-                        format!("{count} dans .kiln/plugins"),
+                        "Ne plus faire confiance à ce projet".to_owned(),
+                        format!("{count} greffon(s) dans .kiln/plugins"),
                     )
                 } else {
                     (
-                        format!("Faire confiance aux {count} greffon(s) de ce projet"),
+                        format!("Faire confiance à ce projet et à ses {count} greffon(s)"),
                         "ils lancent des programmes sur votre machine : lisez-les d'abord"
                             .to_owned(),
                     )
@@ -177,16 +175,8 @@ impl Workspace {
         match key {
             ERROR => {}
             TRUST => {
-                let Some(root) = self.root.clone() else {
-                    return;
-                };
-                if self.state.trusted_plugins.contains(&root) {
-                    self.state.trusted_plugins.retain(|p| *p != root);
-                } else {
-                    self.state.trusted_plugins.push(root);
-                }
-                self.persist(cx);
-                self.load_plugins();
+                let on = !self.trusted;
+                self.set_trust(on, cx);
                 self.report(format!("{} greffon(s) actif(s)", self.plugins.len()), cx);
             }
             CREATE => self.ask_text(

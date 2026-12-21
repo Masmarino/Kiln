@@ -43,6 +43,7 @@ struct Detected {
 
 pub struct Quality {
     dir: PathBuf,
+    trusted: bool,
     tools: Vec<Detected>,
     proposals: Vec<Proposal>,
     loaded: bool,
@@ -62,6 +63,7 @@ impl Default for Quality {
     fn default() -> Self {
         Self {
             dir: PathBuf::new(),
+            trusted: false,
             tools: Vec::new(),
             proposals: Vec::new(),
             loaded: false,
@@ -76,6 +78,11 @@ impl Default for Quality {
 }
 
 impl Quality {
+    /// Hors d'un projet approuvé, aucun de ses outils n'est lancé, pas même pour connaître sa version.
+    pub fn set_trusted(&mut self, trusted: bool) {
+        self.trusted = trusted;
+    }
+
     pub fn set_project(&mut self, dir: PathBuf) {
         *self = Self {
             dir,
@@ -92,12 +99,12 @@ impl Quality {
 
     fn load(&mut self, cx: &mut Context<Self>) {
         let dir = self.dir.clone();
+        let trusted = self.trusted;
         let work = cx.background_spawn(async move {
             let tools: Vec<Detected> = quality::detect(&dir)
                 .into_iter()
                 .map(|d| Detected {
-                    version: d
-                        .installed
+                    version: (trusted && d.installed)
                         .then(|| quality::version(d.tool, &dir))
                         .flatten(),
                     tool: d.tool,
@@ -130,6 +137,13 @@ impl Quality {
 
     /// Analyse tout le projet avec chaque linter configuré et installé : un seul processus par outil.
     fn analyse(&mut self, cx: &mut Context<Self>) {
+        if !self.trusted {
+            self.error = Some(
+                "Projet non approuvé : ses linters ne sont pas lancés (menu Affichage → Faire confiance au projet)."
+                    .into(),
+            );
+            return cx.notify();
+        }
         let dir = self.dir.clone();
         let linters: Vec<Tool> = self
             .tools

@@ -84,6 +84,16 @@ impl Workspace {
         ) else {
             return;
         };
+        if quality::formatter_for(&root, &path).is_none()
+            && quality::linter_for(&root, &path).is_none()
+        {
+            // Rien à lancer : `on_save` le dirait, mais il ne faut pas parler de confiance pour si peu.
+        } else if !self.allowed("le formateur du projet", cx) {
+            if matches!(apply, Apply::Save) {
+                return;
+            }
+            return self.report_untrusted(cx);
+        }
         let original = self.tabs[ix].editor.read(cx).value().to_string();
         let sent = original.clone();
         let file = path.clone();
@@ -214,6 +224,9 @@ impl Workspace {
             self.lint_hash.remove(&path);
             return;
         };
+        if !self.allowed(tool.name(), cx) {
+            return;
+        }
         let Some(ix) = self.tabs.iter().position(|t| t.document.path() == path) else {
             return;
         };
@@ -355,6 +368,10 @@ impl Workspace {
         };
         if quality::linter_for(&root, &path).is_none() {
             return self.report("Aucun linter configuré pour ce fichier (ESLint, Ruff)", cx);
+        }
+        if !self.trusted {
+            self.allowed("le linter du projet", cx);
+            return self.report_untrusted(cx);
         }
         let was = std::mem::replace(&mut self.state.lint, true);
         self.lint_file(path, cx);

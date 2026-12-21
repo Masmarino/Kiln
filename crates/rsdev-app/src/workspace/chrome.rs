@@ -317,6 +317,11 @@ pub(super) fn commands() -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
         entry("Panneau Problèmes", "⌘6", ToggleProblems),
         entry("Terminal", "⌃`", ToggleTerminal),
         entry("Mode concentration", "⇧⌘F12", ToggleFocusMode),
+        entry(
+            "Faire confiance au projet, ou retirer",
+            "",
+            ToggleProjectTrust,
+        ),
         entry("Thème clair ou sombre", "", ToggleTheme),
         entry("Quitter Kiln", "⌘Q", Quit),
     ]
@@ -501,7 +506,7 @@ impl Workspace {
             .tools_offered
             .extend(self.state.tools_offered.iter().cloned());
         state.no_update_check = self.state.no_update_check;
-        state.trusted_plugins = self.state.trusted_plugins.clone();
+        state.trusted_projects = self.state.trusted_projects.clone();
         state.assistant = self.state.assistant.clone();
         if let Some(root) = &self.root {
             state.sessions.insert(

@@ -44,6 +44,10 @@ impl Workspace {
         if self.servers.contains_key(&key) {
             return;
         }
+        // Un serveur de langage charge et exécute du code du projet (`build.rs`, greffons, TypeScript local).
+        if !self.allowed(format!("le serveur de langage {name}"), cx) {
+            return;
+        }
         let Some(program) = spec.find_in(&root) else {
             return self.report(format!("{name} introuvable : {}", spec.install), cx);
         };

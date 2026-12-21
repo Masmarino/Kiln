@@ -100,7 +100,7 @@ pub fn revert(old: &str, new: &str, mark: &Mark) -> (Range<usize>, String) {
 /// Le fichier tel qu'il est dans le dernier commit ; `None` s'il n'y est pas.
 pub fn committed(path: &Path) -> Option<String> {
     let name = path.file_name()?.to_str()?;
-    let output = crate::platform::command("git")
+    let output = crate::trust::git(path.parent()?)
         .args(["--no-optional-locks", "show", &format!("HEAD:./{name}")])
         .current_dir(path.parent()?)
         .output()

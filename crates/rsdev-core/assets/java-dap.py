@@ -87,8 +87,9 @@ class Data:
 
 
 class Jdwp:
-    def __init__(self, port):
-        self.sock = socket.create_connection(("127.0.0.1", port), timeout=10)
+    def __init__(self, connection):
+        self.sock = connection
+        self.sock.settimeout(10)
         self.sock.sendall(b"JDWP-Handshake")
         if self.sock.recv(14) != b"JDWP-Handshake":
             raise RuntimeError("poignée de main JDWP refusée")
@@ -208,19 +209,21 @@ class Debugger:
         if build.returncode != 0:
             respond(request, error="Compilation :\n" + (build.stderr or build.stdout))
             return False
+        # La JVM vient à nous : en écoute, elle offrirait à tout le poste un accès sans mot de passe à son programme.
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        listener.settimeout(15)
+        address = f"127.0.0.1:{listener.getsockname()[1]}"
         self.process = subprocess.Popen(
-            ["java", "-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:0",
+            ["java", f"-agentlib:jdwp=transport=dt_socket,server=n,suspend=y,address={address}",
              "-cp", self.workdir, main_class],
             cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1,
         )
-        port = None
-        banner = queue.Queue()
 
         def pump(stream, category):
             for line in stream:
-                if port is None and category == "stdout" and "Listening for transport" in line:
-                    banner.put(int(line.strip().rsplit(" ", 1)[1]))
-                elif "Listening for transport" in line or "Debugger" in line and "attached" in line:
+                if "Listening for transport" in line or "Debugger" in line and "attached" in line:
                     continue
                 else:
                     emit("output", {"category": category, "output": line})
@@ -234,11 +237,13 @@ class Debugger:
         for thread in self.pumps:
             thread.start()
         try:
-            port = banner.get(timeout=15)
-            self.vm = Jdwp(port)
+            connection, _ = listener.accept()
+            self.vm = Jdwp(connection)
         except Exception as error:
             respond(request, error=f"JVM injoignable : {error}")
             return False
+        finally:
+            listener.close()
         respond(request)
         emit("initialized")
         return True

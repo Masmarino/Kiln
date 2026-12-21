@@ -7,10 +7,7 @@ use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 use rsdev_core::state::State;
 
-use crate::{
-    demo,
-    workspace::{ProjectTab, Workspace, WorkspaceEvent},
-};
+use crate::workspace::{ProjectTab, Workspace, WorkspaceEvent};
 
 #[derive(Default)]
 struct Frames(Vec<WeakEntity<Frame>>);
@@ -43,7 +40,7 @@ pub struct Frame {
 pub fn open_window(
     root: Option<PathBuf>,
     store: Option<PathBuf>,
-    script: Option<String>,
+    #[cfg_attr(not(feature = "capture"), allow(unused))] script: Option<String>,
     cx: &mut App,
 ) {
     open_tabs(root.into_iter().collect(), 0, store, script, cx);
@@ -54,7 +51,7 @@ pub fn open_tabs(
     roots: Vec<PathBuf>,
     active: usize,
     store: Option<PathBuf>,
-    script: Option<String>,
+    #[cfg_attr(not(feature = "capture"), allow(unused))] script: Option<String>,
     cx: &mut App,
 ) {
     let count = cx
@@ -88,8 +85,9 @@ pub fn open_tabs(
             frame.activate(active, window, cx);
             frame
         });
+        #[cfg(feature = "capture")]
         if let Some(script) = script {
-            demo::start(script, frame.clone(), window, cx);
+            crate::demo::start(script, frame.clone(), window, cx);
         } else if count == 0 {
             // Au lancement : les outils manquants la première fois, puis les mises à jour.
             let workspace = frame.read(cx).active();

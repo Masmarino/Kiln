@@ -295,13 +295,15 @@ fn spawn_process(
     cmd.spawn()
 }
 
-/// Entoure de guillemets un argument qui contient un espace, pour que `cmd.exe /C` le garde entier.
+/// Entoure de guillemets un argument que `cmd.exe` découperait ou interpréterait. Un guillemet se double : `cmd` ne
+/// connaît pas `\"`, et la paire le laisse dans le même état.
 #[cfg(windows)]
 fn cmd_quote(value: &str) -> String {
-    if !value.is_empty() && !value.chars().any(|c| c.is_whitespace() || c == '"') {
+    let special = |c: char| c.is_whitespace() || "\"&|<>^()".contains(c);
+    if !value.is_empty() && !value.chars().any(special) {
         return value.to_string();
     }
-    format!("\"{}\"", value.replace('"', "\\\""))
+    format!("\"{}\"", value.replace('"', "\"\""))
 }
 
 /// `Command::new` ne sait pas executer les `.cmd`/`.bat` (npm.cmd, etc.) directement —
@@ -329,7 +331,10 @@ fn spawn_process(
         ("cmd", [_, command]) => cmd
             .args(["/D", "/S", "/C"])
             .raw_arg(format!("\"{command}\"")),
-        _ => cmd.args(["/C", &full_command]),
+        // Tel quel : l'échappement que Rust ajouterait déferait celui de `cmd_quote`.
+        _ => cmd
+            .args(["/D", "/S", "/C"])
+            .raw_arg(format!("\"{full_command}\"")),
     };
     cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)
         .current_dir(working_dir)
@@ -471,6 +476,35 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
     use uuid::Uuid;
+
+    /// Arguments that `cmd.exe` would split or run reach the program untouched.
+    #[cfg(windows)]
+    #[test]
+    fn cmd_passes_hostile_arguments_through() {
+        let given = [
+            "a b",
+            "a&echo injected",
+            "x|y",
+            "c>d",
+            "(p)^",
+            "say \"hi\" & more",
+        ];
+        let mut args = vec![
+            "-c".to_string(),
+            "import sys; print('\\n'.join(sys.argv[1:]))".to_string(),
+        ];
+        args.extend(given.map(String::from));
+        let spec = CommandSpec {
+            program: PYTHON.to_string(),
+            args,
+        };
+        let output = spawn_process(&spec, &std::env::temp_dir(), &[])
+            .unwrap()
+            .wait_with_output()
+            .unwrap();
+        let printed = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(printed.lines().collect::<Vec<_>>(), given);
+    }
 
     fn config_with(kind: AppKind, command: &str) -> AppConfig {
         AppConfig {

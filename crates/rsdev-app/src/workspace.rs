@@ -87,6 +87,7 @@ mod testing;
 #[cfg(test)]
 mod tests;
 mod tools;
+mod trust;
 mod updates;
 mod view;
 mod viewers;
@@ -280,7 +281,8 @@ actions!(
         RunFirst,
         TogglePanel,
         ToggleTerminal,
-        ToggleFocusMode
+        ToggleFocusMode,
+        ToggleProjectTrust
     ]
 );
 
@@ -461,6 +463,7 @@ fn menus() -> Vec<Menu> {
             a("Terminal", ToggleTerminal),
             a("Problèmes", ToggleProblems),
             a("Mode concentration", ToggleFocusMode),
+            a("Faire confiance au projet, ou retirer", ToggleProjectTrust),
             MenuItem::separator(),
             a("Commit et historique", ToggleCommit),
             a("Dépôts des projets ouverts", ShowRepositories),
@@ -765,6 +768,10 @@ pub struct Workspace {
     zen: bool,
     /// Le panneau qui était ouvert en entrant en concentration, rendu en sortant.
     zen_panel: Option<Panel>,
+    /// Le projet ouvert est approuvé ; sinon `blocked` nomme ce qui n'a pas été lancé.
+    trusted: bool,
+    blocked: std::collections::BTreeSet<String>,
+    trust_hidden: bool,
     state: State,
     /// Où écrire `state` ; absent dans les tests.
     store: Option<PathBuf>,
@@ -879,10 +886,10 @@ impl Workspace {
                 }
             }),
             cx.subscribe_in(&docker, window, |this, _, event, _, cx| match event {
-                DockerEvent::Logs(task) => this.run_task(task.clone(), cx),
+                DockerEvent::Logs(task) => this.launch_task(task.clone(), cx),
             }),
             cx.subscribe_in(&kube, window, |this, _, event, _, cx| match event {
-                KubeEvent::Logs(task) => this.run_task(task.clone(), cx),
+                KubeEvent::Logs(task) => this.launch_task(task.clone(), cx),
             }),
             cx.subscribe_in(&github, window, |this, _, event, window, cx| match event {
                 GithubEvent::Changed(message) => this.after_git(Ok(message.clone()), window, cx),
@@ -998,6 +1005,9 @@ impl Workspace {
             sidebar: true,
             zen: false,
             zen_panel: None,
+            trusted: false,
+            blocked: Default::default(),
+            trust_hidden: false,
             state: State::default(),
             store: None,
             recent_files: Vec::new(),
@@ -1109,8 +1119,18 @@ impl Workspace {
                 security.open(cx);
             }
         });
+        self.trusted = rsdev_core::trust::is_trusted(&self.state.trusted_projects, &root);
+        self.blocked.clear();
+        self.trust_hidden = false;
+        let trusted = self.trusted;
+        rsdev_core::trust::approve_git(&root, trusted);
+        if rsdev_core::trust::git_blocked(&root) {
+            self.blocked
+                .insert("Git (la configuration du dépôt lance des programmes)".into());
+        }
         self.quality_view.update(cx, |quality, cx| {
             quality.set_project(root.clone());
+            quality.set_trusted(trusted);
             if suggest {
                 quality.open(cx);
             }
@@ -1278,6 +1298,7 @@ impl Workspace {
     }
 
     fn refresh_from_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_trust(cx);
         self.detect_stack(cx);
         self.refresh_tree(cx);
         self.refresh_git(cx);
@@ -1707,7 +1728,17 @@ impl Workspace {
         true
     }
 
+    /// Lance une tâche du projet, qui doit être approuvé.
     pub(crate) fn run_task(&mut self, task: rsdev_core::task::Task, cx: &mut Context<Self>) {
+        self.refresh_trust(cx);
+        if !self.allowed(format!("la commande « {} »", task.label), cx) {
+            return self.report_untrusted(cx);
+        }
+        self.launch_task(task, cx);
+    }
+
+    /// Lance une tâche qui n'exécute rien du projet : un clone, les journaux d'un conteneur.
+    fn launch_task(&mut self, task: rsdev_core::task::Task, cx: &mut Context<Self>) {
         if self.save_all(cx) {
             self.panel = Some(Panel::Output);
             self.runner.update(cx, |runner, cx| runner.run(&task, cx));
@@ -1846,6 +1877,10 @@ impl Workspace {
                 }),
             )
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
+            .on_action(cx.listener(|this, _: &ToggleProjectTrust, _, cx| {
+                let on = !this.trusted;
+                this.set_trust(on, cx);
+            }))
             .on_action(cx.listener(|this, _: &ToggleFocusMode, window, cx| {
                 this.zen = !this.zen;
                 if this.zen {

@@ -169,36 +169,36 @@ fn parse(kind: Kind, text: &str) -> Result<Value, Issue> {
                 serde_json::to_value(v).map_err(|e| issue(1, 1, 2, true, e.to_string(), "toml"))
             }),
         Kind::Yaml => {
-            use serde::Deserialize;
             // Plusieurs documents (`---`) : tous sont lus pour la syntaxe, le premier sert au schéma.
-            let mut first = None;
-            for document in serde_yaml_ng::Deserializer::from_str(text) {
-                let value = serde_yaml_ng::Value::deserialize(document).map_err(|e| {
-                    let (line, column) = e
-                        .location()
-                        .map_or((1, 1), |l| (l.line() as u32, l.column() as u32));
-                    issue(
-                        line.max(1),
-                        column.max(1),
-                        column.max(1) + 1,
-                        true,
-                        e.to_string(),
-                        "yaml",
-                    )
-                })?;
-                if first.is_none() {
-                    first = Some(value);
-                }
-            }
-            Ok(first
-                .and_then(|v| serde_json::to_value(v).ok())
-                .unwrap_or(Value::Null))
+            let documents = serde_saphyr::from_multiple::<Value>(text).map_err(|e| {
+                let (line, column) = e
+                    .location()
+                    .map_or((1, 1), |l| (l.line() as u32, l.column() as u32));
+                issue(
+                    line.max(1),
+                    column.max(1),
+                    column.max(1) + 1,
+                    true,
+                    e.to_string(),
+                    "yaml",
+                )
+            })?;
+            Ok(documents.into_iter().next().unwrap_or(Value::Null))
         }
     }
 }
 
 fn cache_dir() -> Option<PathBuf> {
     crate::state::default_path().map(|state| state.with_file_name("schemas"))
+}
+
+/// Vrai pour une adresse (sans `https://`) du catalogue SchemaStore.
+fn known_catalog(rest: &str) -> bool {
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    matches!(
+        host,
+        "json.schemastore.org" | "www.schemastore.org" | "schemastore.org"
+    )
 }
 
 /// Lit un schéma : un fichier, ou une adresse `https://` gardée en cache sept jours (un cache périmé sert encore si le
@@ -208,6 +208,11 @@ fn load_schema(reference: &str, base: &Path) -> Option<Value> {
     if let Some(rest) = reference.strip_prefix("https://") {
         // Les méta-schémas (`json-schema.org/draft-…`) décrivent le format, pas le fichier.
         if rest.starts_with("json-schema.org/") {
+            return None;
+        }
+        // Une adresse écrite dans un fichier du dépôt signalerait à son serveur qu'on l'a ouvert : hors d'un projet
+        // approuvé, seuls les catalogues de schémas connus sont interrogés.
+        if !known_catalog(rest) && !crate::trust::approved(base) {
             return None;
         }
         let cache = cache_dir().map(|dir| {
@@ -556,6 +561,14 @@ mod tests {
         assert!(matches("**/x.yml", "x.yml"));
         // Un méta-schéma n'est pas un schéma de fichier, et du http n'est pas lu.
         assert!(load_schema("https://json-schema.org/draft-07/schema#", Path::new(".")).is_none());
+        assert!(known_catalog("json.schemastore.org/package.json"));
+        for other in [
+            "pisteur.test/s.json",
+            "json.schemastore.org.pisteur.test/s",
+            "x@schemastore.org/",
+        ] {
+            assert!(!known_catalog(other), "{other}");
+        }
         assert!(load_schema("http://exemple.test/s.json", Path::new(".")).is_none());
         let dir = project(&[]);
         assert!(

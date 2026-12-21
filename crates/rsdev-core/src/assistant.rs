@@ -402,7 +402,7 @@ fn send_with(
 
 /// Les changements indexés du dépôt, pour proposer un message de commit.
 pub fn staged_diff(root: &Path) -> Result<String, String> {
-    let output = crate::platform::command("git")
+    let output = crate::trust::git(root)
         .args(["diff", "--cached", "--no-color", "--no-ext-diff"])
         .current_dir(root)
         .output()

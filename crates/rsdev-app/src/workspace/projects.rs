@@ -191,7 +191,7 @@ impl Workspace {
         match git::clone_task(url, parent) {
             Ok((task, target)) => {
                 self.cloning = Some(target);
-                self.run_task(task, cx);
+                self.launch_task(task, cx);
             }
             Err(error) => self.report(format!("Clonage : {error}"), cx),
         }

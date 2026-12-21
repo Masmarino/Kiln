@@ -109,7 +109,7 @@ fn run_in(
     input: Option<&str>,
     index: Option<&Path>,
 ) -> Result<String, String> {
-    let mut command = crate::platform::command("git");
+    let mut command = crate::trust::git(top);
     if let Some(index) = index {
         command.env("GIT_INDEX_FILE", index);
     }

@@ -6,6 +6,7 @@
 
 use std::{fmt, time::Duration};
 
+use mongodb::options::{ServerAddress, Tls, TlsOptions};
 use mongodb::{
     bson::{Bson, Document},
     options::ClientOptions,
@@ -65,6 +66,7 @@ impl Url {
         let mut options = ClientOptions::parse(&self.0)
             .run()
             .map_err(|e| e.to_string())?;
+        require_tls(&mut options);
         options.connect_timeout = Some(Duration::from_secs(5));
         options.server_selection_timeout = Some(Duration::from_secs(5));
         Client::with_options(options).map_err(|e| e.to_string())
@@ -264,11 +266,36 @@ fn show(value: &Bson) -> String {
     }
 }
 
+/// Hors du poste, identifiants et données ne circulent que chiffrés, quoi que dise l'adresse.
+fn require_tls(options: &mut ClientOptions) {
+    let local = options.hosts.iter().all(|address| match address {
+        ServerAddress::Tcp { host, .. } => {
+            matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1")
+        }
+        _ => true,
+    });
+    if !local && !matches!(options.tls, Some(Tls::Enabled(_))) {
+        options.tls = Some(Tls::Enabled(TlsOptions::default()));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use mongodb::bson::doc;
 
     use super::*;
+
+    #[test]
+    fn a_distant_server_is_only_reached_over_tls() {
+        let tls = |address: &str| {
+            let mut options = ClientOptions::parse(address).run().unwrap();
+            require_tls(&mut options);
+            matches!(options.tls, Some(Tls::Enabled(_)))
+        };
+        assert!(tls("mongodb://db.exemple.test/essai"));
+        assert!(tls("mongodb://db.exemple.test/essai?tls=false"));
+        assert!(!tls("mongodb://localhost/essai") && !tls("mongodb://127.0.0.1/essai"));
+    }
 
     #[test]
     fn urls_are_recognised_and_never_show_their_password() {

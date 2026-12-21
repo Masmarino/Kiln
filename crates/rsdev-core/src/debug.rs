@@ -294,14 +294,22 @@ fn executables(output: &str) -> Vec<PathBuf> {
 
 const NODE_ADAPTER: &str = include_str!("../assets/node-dap.js");
 
-/// Node et le script de l'adaptateur (écrit dans le dossier temporaire s'il n'y est pas déjà à jour).
+/// Node et le script de l'adaptateur (écrit dans le dossier privé de Kiln).
 pub fn node_adapter() -> Result<(PathBuf, PathBuf), String> {
     let node = crate::lsp::find_program("node").ok_or("node introuvable")?;
-    let script = env::temp_dir().join("kiln-node-dap.js");
-    if std::fs::read_to_string(&script).ok().as_deref() != Some(NODE_ADAPTER) {
-        std::fs::write(&script, NODE_ADAPTER).map_err(|e| e.to_string())?;
-    }
+    let script = adapter_script("kiln-node-dap.js", NODE_ADAPTER)?;
     Ok((node, script))
+}
+
+/// Écrit un adaptateur dans le dossier privé de Kiln, et le réécrit à chaque fois : ce qui sera exécuté est ce que
+/// Kiln contient.
+fn adapter_script(name: &str, content: &str) -> Result<PathBuf, String> {
+    let dir = crate::platform::private_data_dir("adaptateurs")?;
+    let mut file = tempfile::NamedTempFile::new_in(&dir).map_err(|e| e.to_string())?;
+    std::io::Write::write_all(&mut file, content.as_bytes()).map_err(|e| e.to_string())?;
+    let script = dir.join(name);
+    file.persist(&script).map_err(|e| e.to_string())?;
+    Ok(script)
 }
 
 /// Ce que le débogueur sait lancer.
@@ -380,10 +388,7 @@ pub fn java_adapter() -> Result<(PathBuf, PathBuf), String> {
         crate::lsp::find_program(tool).ok_or(format!("{tool} introuvable"))?;
     }
     let python = crate::lsp::find_program(crate::platform::PYTHON).ok_or("Python introuvable")?;
-    let script = env::temp_dir().join("kiln-java-dap.py");
-    if std::fs::read_to_string(&script).ok().as_deref() != Some(JAVA_ADAPTER) {
-        std::fs::write(&script, JAVA_ADAPTER).map_err(|e| e.to_string())?;
-    }
+    let script = adapter_script("kiln-java-dap.py", JAVA_ADAPTER)?;
     Ok((python, script))
 }
 
@@ -419,10 +424,7 @@ pub fn python_adapter(root: &Path) -> Result<(PathBuf, PathBuf), String> {
     } else {
         crate::lsp::find_program(crate::platform::PYTHON).ok_or("Python introuvable")?
     };
-    let script = env::temp_dir().join("kiln-py-dap.py");
-    if std::fs::read_to_string(&script).ok().as_deref() != Some(PYTHON_ADAPTER) {
-        std::fs::write(&script, PYTHON_ADAPTER).map_err(|e| e.to_string())?;
-    }
+    let script = adapter_script("kiln-py-dap.py", PYTHON_ADAPTER)?;
     Ok((python, script))
 }
 

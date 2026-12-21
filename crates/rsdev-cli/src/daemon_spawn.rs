@@ -18,11 +18,21 @@ pub fn spawn(ctx: &Context) -> Result<SupervisorClient, CliError> {
         .map_err(|e| failed(format!("cannot locate the rsdev-cli binary: {e}")))?;
     std::fs::create_dir_all(ctx.dir()).map_err(|e| CliError::io(ctx.dir().display(), e))?;
     let log_path = ctx.dir().join(DAEMON_LOG_FILE);
-    let log = OpenOptions::new()
-        .create(true)
-        .append(true)
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    // The output of the services may hold secrets: the log is for this account only.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let log = options
         .open(&log_path)
         .map_err(|e| CliError::io(log_path.display(), e))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        // A log left by an earlier version is readable by all.
+        log.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| CliError::io(log_path.display(), e))?;
+    }
     let log_err = log
         .try_clone()
         .map_err(|e| CliError::io(log_path.display(), e))?;

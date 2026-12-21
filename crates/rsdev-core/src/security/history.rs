@@ -95,8 +95,16 @@ pub fn parse(log: &str, max: usize) -> Vec<Leak> {
 pub fn scan(root: &Path, max_commits: usize) -> Result<Vec<Leak>, String> {
     let output = crate::platform::command("git")
         .current_dir(root)
+        // Ces réglages du dépôt lanceraient un programme à la lecture de son histoire.
+        .args([
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "log.showSignature=false",
+        ])
         .args([
             "log",
+            "--no-textconv",
             "--all",
             "-p",
             "--no-color",

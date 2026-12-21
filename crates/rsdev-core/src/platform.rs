@@ -14,6 +14,22 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
     command
 }
 
+/// Un dossier de Kiln réservé au compte : ce qu'on y écrit pour l'exécuter ensuite ne peut pas avoir été posé ou
+/// réécrit par un autre, contrairement à un nom fixe dans `/tmp`, commun à tous sous Linux.
+pub fn private_data_dir(name: &str) -> Result<PathBuf, String> {
+    let dir = crate::state::default_path()
+        .ok_or("dossier de Kiln introuvable")?
+        .with_file_name(name);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(dir)
+}
+
 /// La place qu'un programme de fond prend sur la machine, face à ce que la personne fait.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Priority {

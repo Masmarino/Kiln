@@ -6,6 +6,7 @@
 //! la même équipe Apple que celle de l'application en place. Sans aucune des deux (clé non créée, application signée
 //! « ad hoc »), rien ne s'installe tout seul : l'archive est seulement téléchargée.
 
+use std::io::Read as _;
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
@@ -29,25 +30,19 @@ pub fn slug(url: &str) -> Option<&str> {
     (rest.matches('/').count() == 1).then_some(rest)
 }
 
-/// Les trois nombres d'une version (`v1.2.3`, `1.2.3-beta.1`), et si c'est une préversion.
-pub fn parse_version(text: &str) -> Option<([u64; 3], bool)> {
-    let text = text.trim().trim_start_matches(['v', 'V']);
-    let (numbers, pre) = match text.split_once(['-', '+']) {
-        Some((n, rest)) => (n, text.contains('-') && !rest.is_empty()),
-        None => (text, false),
-    };
-    let mut parts = numbers.split('.');
-    let mut out = [0u64; 3];
-    for slot in &mut out {
-        *slot = parts.next().map_or(Some(0), |p| p.parse().ok())?;
-    }
-    parts.next().is_none().then_some((out, pre))
+/// Une version SemVer, avec le `v` d'une étiquette Git en plus et les nombres manquants à zéro.
+pub fn parse_version(text: &str) -> Option<semver::Version> {
+    let text = text.trim();
+    let text = text.strip_prefix(['v', 'V']).unwrap_or(text);
+    let (numbers, rest) = text.split_at(text.find(['-', '+']).unwrap_or(text.len()));
+    let missing = ".0".repeat(3usize.saturating_sub(numbers.split('.').count()));
+    semver::Version::parse(&format!("{numbers}{missing}{rest}")).ok()
 }
 
 /// Vrai si `candidate` est strictement plus récente que `current` (une préversion précède la version finale).
 pub fn is_newer(candidate: &str, current: &str) -> bool {
     match (parse_version(candidate), parse_version(current)) {
-        (Some((a, pre_a)), Some((b, pre_b))) => (a, !pre_a) > (b, !pre_b),
+        (Some(a), Some(b)) => a.cmp_precedence(&b).is_gt(),
         _ => false,
     }
 }
@@ -184,9 +179,10 @@ pub fn parse_release_for(json: &Value, target: Target) -> Result<Release, String
 }
 
 /// La dernière publication, ou `None` s'il n'y en a pas (ou si le dépôt privé n'est pas accessible sans `gh auth login`).
-/// Passe par `gh` (le jeton de l'utilisateur, qui ouvre les dépôts privés), sinon par une requête anonyme. La variable
-/// `RSDEV_UPDATE_FILE` désigne un fichier JSON qui tient lieu de réponse (essais).
+/// Passe par `gh` (le jeton de l'utilisateur, qui ouvre les dépôts privés), sinon par une requête anonyme. Dans les
+/// essais, `RSDEV_UPDATE_FILE` désigne un fichier JSON qui tient lieu de réponse.
 pub fn latest() -> Result<Option<Release>, String> {
+    #[cfg(test)]
     if let Some(file) = std::env::var_os("RSDEV_UPDATE_FILE") {
         let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
         let json: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
@@ -255,14 +251,7 @@ pub fn verify(file: &Path, sha_file: &Path) -> Result<(), String> {
         .next()
         .map(str::to_ascii_lowercase)
         .ok_or("fichier d'empreinte vide")?;
-    let mut hasher = Sha256::new();
-    let mut input = std::fs::File::open(file).map_err(|e| e.to_string())?;
-    std::io::copy(&mut input, &mut hasher).map_err(|e| e.to_string())?;
-    let actual: String = hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let actual = digest(file)?;
     if actual == expected {
         Ok(())
     } else {
@@ -381,7 +370,13 @@ pub fn private_dir(prefix: &str) -> Result<PathBuf, String> {
 fn digest(file: &Path) -> Result<String, String> {
     let mut hasher = Sha256::new();
     let mut input = std::fs::File::open(file).map_err(|e| e.to_string())?;
-    std::io::copy(&mut input, &mut hasher).map_err(|e| e.to_string())?;
+    let mut chunk = vec![0; 64 * 1024];
+    loop {
+        match input.read(&mut chunk).map_err(|e| e.to_string())? {
+            0 => break,
+            read => hasher.update(&chunk[..read]),
+        }
+    }
     Ok(hasher
         .finalize()
         .iter()
@@ -660,7 +655,12 @@ mod tests {
         assert!(!is_newer("1.0.0-rc.1", "1.0.0"));
         assert!(is_newer("1.2", "1.1.9"), "un nombre manquant vaut zéro");
         assert!(!is_newer("n'importe quoi", "0.1.0") && !is_newer("1.2.3.4", "0.1.0"));
-        assert_eq!(parse_version("v1.2.3+build5"), Some(([1, 2, 3], false)));
+        assert!(is_newer("1.0.0-rc.2", "1.0.0-rc.1"));
+        assert!(
+            !is_newer("1.2.3", "1.2.3+build-5"),
+            "la compilation ne compte pas"
+        );
+        assert!(!is_newer("vvV9", "0.1.0"));
         assert!(
             parse_version(CURRENT).is_some(),
             "la version du paquet doit se lire"
