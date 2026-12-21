@@ -876,7 +876,9 @@ mod tests {
         cx.executor().allow_parking();
         cx.update(gpui_kit::init);
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap().join("projet");
+        let root = rsdev_core::platform::canonical(dir.path())
+            .unwrap()
+            .join("projet");
         fs::create_dir(&root).unwrap();
         fs::write(root.join("a.txt"), "un\ndeux\ntrois\n").unwrap();
         git(&root, &["init", "-q"]);

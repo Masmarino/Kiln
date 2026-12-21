@@ -495,9 +495,11 @@ mod tests {
         // Dans le dossier personnel, comme le vrai : l'enclos de Linux a son propre /tmp.
         let dir = tempfile::Builder::new()
             .prefix(".kiln-controles-")
-            .tempdir_in(std::env::var_os("HOME").unwrap())
+            .tempdir_in(crate::platform::home().unwrap())
             .unwrap();
-        let root: PathBuf = dir.path().canonicalize().unwrap().join("projet");
+        let root: PathBuf = crate::platform::canonical(dir.path())
+            .unwrap()
+            .join("projet");
         fs::create_dir(&root).unwrap();
         for (name, text) in files {
             fs::write(root.join(name), text).unwrap();

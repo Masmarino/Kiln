@@ -706,7 +706,9 @@ mod tests {
     impl Bench {
         fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
-            let root = dir.path().canonicalize().unwrap().join("projet");
+            let root = crate::platform::canonical(dir.path())
+                .unwrap()
+                .join("projet");
             fs::create_dir(&root).unwrap();
             fs::write(root.join("a.txt"), START).unwrap();
             fs::write(root.join("vieux.txt"), "parti\n").unwrap();

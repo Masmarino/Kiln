@@ -870,6 +870,8 @@ les paquets Linux (`scripts/build-linux.sh`) et ceux de Windows (`target/windows
 - [ ] Installer depuis l'image sur un Mac vierge : outils d'Apple, Homebrew, rustup, Node et JDK n'ont jamais été
       installés par l'assistant (ils étaient déjà là), l'Instant Client d'Oracle jamais téléchargé.
 - [ ] Vérifier la mise à jour de bout en bout : installer la 0.1.2 puis passer à la 0.1.3 depuis l'application.
+- [ ] Essayer l'atelier sous Linux avec le vrai Claude Code, sur une vraie machine (essayé avec un faux agent, en conteneur).
+- [ ] Un enclos pour l'atelier sous Windows, où il refuse de démarrer.
 
 ### Windows et Linux
 

@@ -139,10 +139,28 @@ const FIRST: [&str; 5] = [
     "--message=Départ de la tâche",
 ];
 
+/// Copie un fichier du projet. Un lien n'est refait que s'il est suivi par Git : un autre pourrait mener n'importe où.
+fn copy(from: &Path, to: &Path, tracked: bool) -> std::io::Result<()> {
+    // Absent : supprimé depuis le dernier commit.
+    let Ok(meta) = from.symlink_metadata() else {
+        return Ok(());
+    };
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if meta.is_file() {
+        fs::copy(from, to)?;
+    } else if meta.is_symlink() && tracked {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(fs::read_link(from)?, to)?;
+    }
+    Ok(())
+}
+
 impl Workcopy {
     /// Une copie déjà faite.
     pub fn open(place: &Path) -> Option<Self> {
-        let place = place.canonicalize().ok()?;
+        let place = crate::platform::canonical(place).ok()?;
         let copy = Self {
             dir: place.join("copie"),
             place,
@@ -157,7 +175,7 @@ impl Workcopy {
         }
         fs::create_dir_all(place).map_err(|e| e.to_string())?;
         // Sans lien : l'enclos compare des chemins réels.
-        let place = place.canonicalize().map_err(|e| e.to_string())?;
+        let place = crate::platform::canonical(place).map_err(|e| e.to_string())?;
         let copy = Self {
             dir: place.join("copie"),
             place,
@@ -176,35 +194,38 @@ impl Workcopy {
         // `--no-hardlinks` : les objets sont recopiés, pas partagés.
         git(
             root,
-            &["clone", "--quiet", "--no-hardlinks", "--", &from, &to],
+            &[
+                "clone",
+                "--quiet",
+                "--no-hardlinks",
+                "--no-checkout",
+                "--",
+                &from,
+                &to,
+            ],
             None,
         )?;
         // Sans dépôt d'origine, un `git push` de l'agent n'atteint pas le projet.
         git(&self.dir, &["remote", "remove", "origin"], None)?;
-        let patch = git(root, &["diff", "HEAD", "--binary", "--no-ext-diff"], None)?;
-        if !patch.is_empty() {
-            git(&self.dir, &["apply", "--index", "--binary"], Some(&patch))?;
-        }
-        let new = git(
-            root,
-            &["ls-files", "--others", "--exclude-standard", "-z"],
-            None,
-        )?;
-        for name in String::from_utf8_lossy(&new)
-            .split('\0')
-            .filter(|n| !n.is_empty())
-        {
-            let (from, to) = (root.join(name), self.dir.join(name));
-            // Un lien pourrait mener hors du projet : il n'est pas suivi.
-            if !from.symlink_metadata().is_ok_and(|m| m.is_file()) {
-                continue;
+        let list = |args: &[&str]| {
+            let out = git(root, &[&["ls-files", "-z"], args].concat(), None)?;
+            let names = String::from_utf8_lossy(&out).into_owned();
+            let names = names.split('\0').filter(|n| !n.is_empty());
+            Ok::<_, String>(names.map(str::to_owned).collect::<Vec<_>>())
+        };
+        // Les fichiers tels qu'ils sont, et non tirés de Git : il convertit les fins de ligne et passe des filtres, et la
+        // reprise verrait alors des désaccords partout.
+        for (names, tracked) in [
+            (list(&["--cached"])?, true),
+            (list(&["--others", "--exclude-standard"])?, false),
+        ] {
+            for name in names {
+                copy(&root.join(&name), &self.dir.join(&name), tracked)
+                    .map_err(|e| format!("{name} : {e}"))?;
             }
-            if let Some(parent) = to.parent() {
-                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            fs::copy(&from, &to).map_err(|e| format!("{name} : {e}"))?;
         }
         // Le point de départ, deux fois : dans la copie pour l'agent, dans le suivi pour Kiln.
+        git(&self.dir, &["reset", "--quiet"], None)?;
         git(&self.dir, &["add", "--all"], None)?;
         git(&self.dir, &[&AUTHOR[..], &FIRST[..]].concat(), None)?;
         for name in ["maison", "temp"] {
@@ -216,6 +237,21 @@ impl Workcopy {
             .and_then(|()| fs::write(info.join("attributes"), relecture::ATTRIBUTES))
             .map_err(|e| e.to_string())?;
         self.track(&["add", "--all"])?;
+        // Suivis par le projet bien qu'ignorés : `add` les passerait, et leurs changements ne se verraient pas.
+        let forced = list(&["--cached", "--ignored", "--exclude-standard"])?;
+        let forced: Vec<String> = (forced.into_iter())
+            .filter(|name| self.dir.join(name).symlink_metadata().is_ok())
+            .collect();
+        if !forced.is_empty() {
+            let args = [
+                "add",
+                "--force",
+                "--pathspec-from-file=-",
+                "--pathspec-file-nul",
+            ];
+            let args = [&["--literal-pathspecs"], &args[..]].concat();
+            self.track_with(&args, Some(forced.join("\0").into_bytes()), None)?;
+        }
         self.track(&[&AUTHOR[..], &FIRST[..]].concat())?;
         Ok(())
     }
@@ -532,6 +568,33 @@ mod tests {
             "",
             "le travail de départ n'est pas à relire"
         );
+    }
+
+    #[test]
+    fn files_are_copied_as_they_are_on_disk() {
+        let (dir, root) = project();
+        // Le réglage de Git pour Windows : des LF dans le dépôt, des CRLF dans les fichiers.
+        sh(&root, &["config", "core.autocrlf", "true"]);
+        fs::write(root.join("a.txt"), "un\r\ndeux\r\n").unwrap();
+        fs::write(root.join("b.txt"), "lf\n").unwrap();
+        sh(&root, &["add", "."]);
+        sh(&root, &["commit", "-qm", "deux"]);
+        fs::write(root.join("secret.env"), "suivi=1\n").unwrap();
+        sh(&root, &["add", "--force", "secret.env"]);
+        let copy = Workcopy::create(&root, &dir.path().join("tache")).unwrap();
+        for name in ["a.txt", "b.txt", "secret.env"] {
+            let read = |dir: &Path| fs::read(dir.join(name)).unwrap();
+            assert_eq!(read(&copy.dir), read(&root), "{name}");
+        }
+        assert_eq!(copy.summary().unwrap(), []);
+        // Ignoré mais suivi : son changement se voit.
+        fs::write(copy.dir.join("secret.env"), "suivi=2\n").unwrap();
+        fs::write(copy.dir.join("a.txt"), "un\r\nDEUX\r\n").unwrap();
+        let changes = copy.changes().unwrap();
+        assert_eq!(changes.len(), 2);
+        let parts: Vec<_> = changes.iter().map(|c| (c, None)).collect();
+        assert!(copy.take(&root, &parts, false).unwrap().clashes.is_empty());
+        assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"un\r\nDEUX\r\n");
     }
 
     #[test]
