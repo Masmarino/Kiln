@@ -223,7 +223,19 @@ pub fn file_badge(name: &str, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// Un texte qui cite des raccourcis, écrit avec les touches du système.
+thread_local! {
+    /// Les combinaisons de Kiln que l'utilisateur a changées : `platform::own_shortcut_label` dit leur forme.
+    static OWN_KEYS: std::cell::RefCell<std::collections::BTreeMap<String, (String, String)>> =
+        const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+pub fn set_own_keys(own: std::collections::BTreeMap<String, (String, String)>) {
+    OWN_KEYS.set(own);
+}
+
+/// Un texte qui cite des raccourcis de Kiln, écrit avec ceux de l'utilisateur et les touches du système.
 pub fn keys(text: &str) -> SharedString {
-    rsdev_core::platform::shortcut_label(text, cfg!(target_os = "macos")).into()
+    OWN_KEYS.with_borrow(|own| {
+        rsdev_core::platform::own_shortcut_label(text, cfg!(target_os = "macos"), own).into()
+    })
 }

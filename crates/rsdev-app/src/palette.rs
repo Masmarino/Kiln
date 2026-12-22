@@ -456,7 +456,7 @@ impl Palette {
                 path: PathBuf::new(),
                 at: None,
                 title: command.name.into(),
-                detail: crate::appearance::keys(&command.keys),
+                detail: command.keys,
             })
             .collect();
         this.rows = this.all.clone();

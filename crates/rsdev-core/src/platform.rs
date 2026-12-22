@@ -157,6 +157,79 @@ pub fn key_binding(mac_keys: &str, mac: bool) -> String {
     other.to_owned()
 }
 
+/// Une combinaison sous une forme comparable : l'ordre des signes et le dessin d'Entrée varient d'un texte à l'autre.
+pub fn same_keys(keys: &str) -> String {
+    let mut signs: Vec<char> = keys.replace('↩', "⏎").chars().collect();
+    signs.sort_unstable();
+    signs.into_iter().collect()
+}
+
+/// La combinaison de touches qui commence `text`, s'il y en a une : « ⇧⌘A », « ⌥F7 », et une touche de fonction seule.
+fn leading_keys(text: &str) -> Option<&str> {
+    let key = text.trim_start_matches(['⌘', '⌃', '⌥', '⇧']);
+    let digits = |s: &str| s.len() - s.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let len = if key.starts_with("Espace") {
+        "Espace".len()
+    } else {
+        match key.strip_prefix('F').map(digits) {
+            Some(n @ 1..) => 1 + n,
+            _ if key.len() == text.len() => return None,
+            _ => key
+                .chars()
+                .next()
+                .filter(|c| !c.is_whitespace())?
+                .len_utf8(),
+        }
+    };
+    Some(&text[..text.len() - key.len() + len])
+}
+
+/// Comme `shortcut_label`, avec les raccourcis de l'utilisateur. `own` donne, pour chaque combinaison de Kiln qui a changé
+/// (`same_keys`), le nom de la commande et sa combinaison déjà écrite, vide si elle n'en a plus : la parenthèse qui la citait
+/// disparaît alors, ou le nom de la commande la remplace.
+pub fn own_shortcut_label(
+    text: &str,
+    mac: bool,
+    own: &std::collections::BTreeMap<String, (String, String)>,
+) -> String {
+    if own.is_empty() {
+        return shortcut_label(text, mac);
+    }
+    let mut out = String::new();
+    let (mut kept, mut at) = (0, 0);
+    while let Some(c) = text[at..].chars().next() {
+        let rest = &text[at..];
+        let found = leading_keys(rest).filter(|keys| {
+            // « F9 » seul est une touche entre parenthèses, et peut être un nom ailleurs.
+            !keys.starts_with('F')
+                || *keys == text
+                || (text[..at].ends_with('(') && rest[keys.len()..].starts_with(')'))
+        });
+        let Some(keys) = found else {
+            at += c.len_utf8();
+            continue;
+        };
+        let end = at + keys.len();
+        if let Some((name, label)) = own.get(&same_keys(keys)) {
+            out.push_str(&shortcut_label(&text[kept..at], mac));
+            kept = end;
+            let group = out.rfind('(').filter(|open| !out[*open..].contains(')'));
+            if !label.is_empty() {
+                out.push_str(label);
+            } else if let (Some(open), Some(close)) = (group, text[end..].find(')')) {
+                out.truncate(open);
+                out.truncate(out.trim_end().len());
+                kept = end + close + 1;
+            } else if keys != text {
+                out.push_str(&format!("« {} »", name.trim_end_matches('…')));
+            }
+        }
+        at = end.max(kept);
+    }
+    out.push_str(&shortcut_label(&text[kept..], mac));
+    out
+}
+
 /// Un texte qui cite des raccourcis (menu, bulle, message), écrit avec les touches du système.
 pub fn shortcut_label(text: &str, mac: bool) -> String {
     if mac {
@@ -175,6 +248,15 @@ pub fn shortcut_label(text: &str, mac: bool) -> String {
         ("⌘J", "Ctrl+Alt+J"),
     ] {
         text = text.replace(from, to);
+    }
+    written_keys(&text, mac)
+}
+
+/// Une combinaison écrite avec les touches du système, sans passer par celles que Kiln change d'un système à l'autre : pour un
+/// raccourci choisi par l'utilisateur.
+pub fn written_keys(text: &str, mac: bool) -> String {
+    if mac {
+        return text.to_owned();
     }
     // Les signes qui se suivent forment une combinaison : « ⇧⌘A » s'écrit « Ctrl+Maj+A ».
     let mut out = String::new();
@@ -246,6 +328,35 @@ mod tests {
         assert_eq!(key_binding("alt-cmd-l", false), "alt-ctrl-l");
         // Ctrl+R lance déjà les tests : « Lancer » prend une autre touche.
         assert_eq!(key_binding("cmd-r", false), "shift-f10");
+        let own = [
+            ("⇧⌘D", "Déboguer", "F5"),
+            ("F9", "Continuer", "F5"),
+            ("⌘S", "Enregistrer", ""),
+            ("⌃R", "Tests", ""),
+            ("⌥⌘⏎", "Envoyer", "⌘K ⌘S"),
+            ("⌃⇧K", "Supprimer", "Ctrl+Maj+K"),
+        ];
+        let own = own
+            .map(|(k, n, l)| (same_keys(k), (n.to_owned(), l.to_owned())))
+            .into();
+        let shown = |text| own_shortcut_label(text, false, &own);
+        assert_eq!(shown("Déboguer (⇧⌘D)"), "Déboguer (F5)");
+        assert_eq!(shown("Continuer (F9)"), "Continuer (F5)");
+        assert_eq!(shown("F9.ts modifié"), "F9.ts modifié");
+        assert_eq!(shown("Pas (F8)"), "Pas (F8)");
+        assert_eq!(shown("Sortir (⇧F8)"), "Sortir (Maj+F8)");
+        assert_eq!(shown("Tests (⌃R les lance)"), "Tests");
+        assert_eq!(shown("⌘S"), "");
+        assert_eq!(
+            shown("Modifié : ⌘S pour l'écraser"),
+            "Modifié : « Enregistrer » pour l'écraser"
+        );
+        // Une combinaison de l'utilisateur n'est pas traduite une seconde fois.
+        assert_eq!(
+            shown("Requête (⌥⌘↩), puis ⌘P"),
+            "Requête (⌘K ⌘S), puis Ctrl+P"
+        );
+        assert_eq!(shown("Ligne (⌃⇧K)"), "Ligne (Ctrl+Maj+K)");
         assert_eq!(shortcut_label("⇧⌘A", true), "⇧⌘A");
         assert_eq!(shortcut_label("⇧⌘A", false), "Ctrl+Maj+A");
         assert_eq!(
