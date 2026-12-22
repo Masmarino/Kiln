@@ -293,6 +293,7 @@ impl Workspace {
             }
         };
         // Chaque programme se compile et se débogue dans le dossier de son projet.
+        let opened = root.clone();
         let root = match (&script, cargo) {
             (Some((target, entry)), _) => debug::working_dir(&root, *target, entry),
             (None, Some(dir)) => dir,
@@ -311,7 +312,7 @@ impl Workspace {
         cx.notify();
         let directory = root.clone();
         let prepare = cx.background_spawn(async move {
-            if let Some((target, entry)) = script {
+            if let Some((target, mut entry)) = script {
                 let (program, args) = match target {
                     debug::Target::Python => {
                         let (python, adapter) = debug::python_adapter(&directory)?;
@@ -319,6 +320,7 @@ impl Workspace {
                     }
                     debug::Target::Node => {
                         let (node, adapter) = debug::node_adapter()?;
+                        entry = debug::node_program(&opened, &directory, &entry)?;
                         (node, vec![adapter])
                     }
                     debug::Target::Java => {

@@ -689,9 +689,21 @@ exécution, `node --test` et coloration ; Vitest, Jest et Mocha ne sont couverts
 
 Pour Node : ⇧⌘D lance le fichier JavaScript ou TypeScript ouvert, sinon le `main` du `package.json`. Kiln embarque un
 petit adaptateur (`crates/rsdev-core/assets/node-dap.js`) qui traduit le protocole de l'inspecteur de Node en DAP, sans
-rien installer : points d'arrêt (avec condition), pile d'appels, variables dépliables, expressions, pas à pas. Les fichiers
-TypeScript tournent par le retrait des types de Node (24 ou plus) : les lignes restent celles du fichier, mais les
-`import` doivent porter l'extension `.ts`, et un enum ou un décorateur ne passe pas.
+rien installer : points d'arrêt (avec condition), pile d'appels, variables dépliables, expressions, pas à pas.
+
+Pour TypeScript, deux cas :
+- **Le projet se compile** (TypeScript installé, un `outDir` dans `tsconfig.build.json` ou `tsconfig.json`) : Kiln lance son
+  `tsc`, ou `nest build` pour NestJS, puis débogue le JavaScript obtenu en montrant toujours le `.ts`, grâce aux cartes de
+  source. Énumérations et décorateurs compris. Le résultat va dans le dossier de sortie du projet, et une erreur de type
+  arrête le lancement.
+- **Sinon**, Node retire lui-même les types (24 ou plus) : les `import` doivent porter l'extension `.ts`, et un enum ou un
+  décorateur ne passe pas.
+
+Dans un projet NestJS, ⇧⌘D lance l'application (`src/main.ts`, ou ce que dit `nest-cli.json`) même depuis un contrôleur ou un
+service. `sourceMap` doit y être activé, comme dans un projet neuf ; avec Webpack, il faut aussi
+`devtool: 'source-map'` dans son `webpack.config.js`, et Kiln le dit. Limites : une expression emploie les noms du JavaScript
+(`users_service_1.UsersService` pour un import) ; dans un paquet voisin d'un monorepo, un point d'arrêt sur du code exécuté
+dès le chargement peut être manqué.
 
 | Raccourci | Fonction |
 |---|---|
@@ -917,7 +929,7 @@ les paquets Linux (`scripts/build-linux.sh`) et ceux de Windows (`target/windows
 - [ ] Exécuter un fichier Kotlin seul (il faut aujourd'hui un projet Gradle) ; la complétion du serveur Kotlin échoue à
       l'intérieur d'une concaténation.
 - [ ] Essayer sourcekit-lsp, et phpactor et csharp-ls sur de vrais projets.
-- [ ] Débogueur : TypeScript compilé avec cartes de source ; plusieurs fils en Python, Java et Node ; conditions de
+- [ ] Débogueur : plusieurs fils en Python, Java et Node ; conditions de
       points d'arrêt en Java ; Delve n'est essayé que sur un programme simple.
 
 ### Jamais essayé en conditions réelles
