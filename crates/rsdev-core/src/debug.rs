@@ -1,4 +1,4 @@
-//! Un client du Debug Adapter Protocol : `lldb-dap` pour Rust, un petit adaptateur pour Node.
+//! Un client du Debug Adapter Protocol : `lldb-dap` pour Rust, un petit adaptateur pour Node et Chrome.
 
 use std::{
     collections::HashMap,
@@ -53,7 +53,8 @@ fn event(message: &Value) -> Option<Event> {
         },
         "continued" => Event::Continued,
         "output" if body["category"] != "telemetry" => {
-            Event::Output(body["output"].as_str()?.to_owned())
+            // Le panneau n'est pas un terminal : les codes de couleur s'y liraient en clair.
+            Event::Output(crate::task::strip_ansi(body["output"].as_str()?))
         }
         "exited" => Event::Exited(body["exitCode"].as_i64().unwrap_or_default()),
         "terminated" => Event::Closed,
@@ -122,7 +123,9 @@ impl Session {
         // Le programme écrit sur la sortie de dlv : c'est celle du programme déboguée.
         thread::spawn(move || {
             for line in lines.map_while(Result::ok) {
-                extra.unbounded_send(Event::Output(line + "\n")).ok();
+                extra
+                    .unbounded_send(Event::Output(crate::task::strip_ansi(&line) + "\n"))
+                    .ok();
             }
         });
         if let Ok(mut slot) = session.child.lock() {
@@ -325,6 +328,8 @@ fn adapter_script(name: &str, content: &str) -> Result<PathBuf, String> {
 /// Ce que le débogueur sait lancer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
+    /// Une application web, dans Chrome.
+    Web,
     Node,
     Python,
     Java,
@@ -334,6 +339,7 @@ pub enum Target {
 impl Target {
     pub fn id(self) -> &'static str {
         match self {
+            Target::Web => "chrome",
             Target::Node => "node",
             Target::Python => "python",
             Target::Java => "java",
@@ -367,7 +373,10 @@ pub fn detect(root: &Path, active: Option<&Path>) -> Option<(Target, PathBuf)> {
         }
         _ => None,
     };
-    by_file
+    web_entry(root, active)
+        .map(|p| (Target::Web, p))
+        .or(by_file)
+        .or_else(|| web_entry(root, None).map(|p| (Target::Web, p)))
         .or_else(|| node_entry(root, None).map(|p| (Target::Node, p)))
         .or_else(|| python_entry(root, None).map(|p| (Target::Python, p)))
         .or_else(|| java_entry(root, None).map(|p| (Target::Java, p)))
@@ -377,7 +386,10 @@ pub fn detect(root: &Path, active: Option<&Path>) -> Option<(Target, PathBuf)> {
 /// Le dossier où lancer le point d'entrée `entry` : son projet (module Go, paquet npm…), qui peut être un sous-dossier
 /// de `root`. `go build` refuse de travailler hors du module.
 pub fn working_dir(root: &Path, target: Target, entry: &Path) -> PathBuf {
-    if !matches!(target, Target::Go) {
+    if target == Target::Web {
+        return entry.parent().unwrap_or(root).to_path_buf();
+    }
+    if target != Target::Go {
         return crate::task::language_project(root, entry);
     }
     // L'entrée Go est le dossier d'un paquet : on cherche son module à partir d'un fichier qu'il contiendrait.
@@ -388,6 +400,119 @@ pub fn working_dir(root: &Path, target: Target, entry: &Path) -> PathBuf {
     };
     crate::task::project_of(root, Some(&inside), false, |d| d.join("go.mod").is_file())
         .unwrap_or_else(|| root.to_path_buf())
+}
+
+/// Le script npm qui sert l'application web de `project` pendant qu'on la développe. `None` si ce n'en est pas une que le
+/// débogueur sait suivre : Angular, Vite, et les outils bâtis sur Webpack.
+fn web_script(project: &Path) -> Option<&'static str> {
+    let package = std::fs::read_to_string(project.join("package.json")).ok()?;
+    let package: Value = serde_json::from_str(&package).ok()?;
+    let has = |name: &str| {
+        ["dependencies", "devDependencies"]
+            .iter()
+            .any(|kind| package[kind].get(name).is_some())
+    };
+    // Vite sert aussi à des bibliothèques et à leurs tests : une application a sa page.
+    let served = (has("@angular/core") && project.join("angular.json").is_file())
+        || (has("vite") && project.join("index.html").is_file())
+        || has("react-scripts")
+        || has("@vue/cli-service");
+    ["dev", "start", "serve"]
+        .into_iter()
+        .find(|script| served && package["scripts"].get(script).is_some())
+}
+
+/// Le `package.json` de l'application web à déboguer : celle dont le fichier ouvert est une source, sinon celle du projet.
+/// Un script d'outillage à côté des sources se lance dans Node, et un test n'est pas l'application.
+pub fn web_entry(root: &Path, active: Option<&Path>) -> Option<PathBuf> {
+    if let Some(path) = active {
+        let ext = path.extension()?.to_str()?;
+        let name = path.file_name()?.to_str()?;
+        if !matches!(
+            ext,
+            "js" | "mjs"
+                | "jsx"
+                | "ts"
+                | "mts"
+                | "tsx"
+                | "vue"
+                | "svelte"
+                | "html"
+                | "css"
+                | "scss"
+        ) || name.contains(".spec.")
+            || name.contains(".test.")
+        {
+            return None;
+        }
+    }
+    let project = crate::task::project_of(root, active, false, |d| match active {
+        Some(path) if path.starts_with(d) => d.join("package.json").is_file(),
+        Some(_) => false,
+        None => web_script(d).is_some(),
+    })?;
+    web_script(&project)?;
+    let source = active.is_none_or(|path| {
+        path.starts_with(project.join("src")) || path == project.join("index.html")
+    });
+    source.then(|| project.join("package.json"))
+}
+
+/// Chrome, ou un navigateur de la même famille. `RSDEV_CHROME` en impose un.
+fn find_browser() -> Option<PathBuf> {
+    if let Some(path) = env::var_os("RSDEV_CHROME") {
+        return Some(path.into());
+    }
+    let mut places: Vec<PathBuf> = Vec::new();
+    if cfg!(target_os = "macos") {
+        let folders = [
+            Some(PathBuf::from("/Applications")),
+            crate::platform::home().map(|h| h.join("Applications")),
+        ];
+        for name in [
+            "Google Chrome",
+            "Chromium",
+            "Microsoft Edge",
+            "Brave Browser",
+        ] {
+            for folder in folders.iter().flatten() {
+                places.push(folder.join(format!("{name}.app/Contents/MacOS/{name}")));
+            }
+        }
+    } else if cfg!(windows) {
+        for below in [
+            r"Google\Chrome\Application\chrome.exe",
+            r"Microsoft\Edge\Application\msedge.exe",
+        ] {
+            for base in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+                places.extend(env::var_os(base).map(|b| PathBuf::from(b).join(below)));
+            }
+        }
+    }
+    places.into_iter().find(|p| p.is_file()).or_else(|| {
+        [
+            "google-chrome",
+            "google-chrome-stable",
+            "chromium",
+            "chromium-browser",
+            "microsoft-edge",
+        ]
+        .iter()
+        .find_map(|name| crate::lsp::find_program(name))
+    })
+}
+
+/// La demande de lancement d'une application web : son serveur de développement, puis le navigateur, avec un profil à elle,
+/// loin de celui de tous les jours. Il est gardé d'une fois sur l'autre, pour rester connecté à l'application.
+pub fn web_launch(project: &Path) -> Result<Value, String> {
+    use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+    let script = web_script(project).ok_or("aucun script npm ne sert cette application")?;
+    let browser = find_browser().ok_or("Chrome introuvable (ni Chromium, ni Edge)")?;
+    let mut hasher = DefaultHasher::new();
+    project.hash(&mut hasher);
+    let profile =
+        crate::platform::private_data_dir("chrome")?.join(format!("{:x}", hasher.finish()));
+    Ok(json!({"browser": browser, "profile": profile, "script": script, "cwd": project}))
 }
 
 const JAVA_ADAPTER: &str = include_str!("../assets/java-dap.py");
@@ -500,7 +625,10 @@ fn nest_entry(project: &Path) -> Option<(PathBuf, PathBuf)> {
 /// TypeScript installé) l'est d'abord, par les outils du projet : on rend le JavaScript obtenu, dont la carte de source ramène
 /// au `.ts`. Sinon `entry`, que Node lance en retirant ses types. `project` est son paquet npm, dans `root`. Long.
 pub fn node_program(root: &Path, project: &Path, entry: &Path) -> Result<PathBuf, String> {
-    if !(entry.extension()).is_some_and(|e| e == "ts" || e == "mts" || e == "cts") {
+    // Le `tsconfig.json` d'une application web n'est pas fait pour Node.
+    if !(entry.extension()).is_some_and(|e| e == "ts" || e == "mts" || e == "cts")
+        || web_script(project).is_some()
+    {
         return Ok(entry.to_path_buf());
     }
     // Dans un monorepo, les paquets sont souvent installés à la racine.
@@ -661,6 +789,7 @@ mod tests {
     fn matches_responses_and_reports_events() {
         let mut input = Vec::new();
         for message in [
+            json!({"type": "event", "event": "output", "body": {"output": "\u{1b}[32mprêt\u{1b}[39m\n"}}),
             json!({"type": "event", "event": "stopped", "body": {"threadId": 7, "reason": "breakpoint"}}),
             json!({"type": "response", "request_seq": 1, "success": false, "message": "non"}),
         ] {
@@ -672,6 +801,10 @@ mod tests {
         writer.write_all(&input).unwrap();
         drop(writer);
         assert_eq!(block_on(answer).unwrap(), Err("non".to_owned()));
+        assert_eq!(
+            block_on(events.next()),
+            Some(Event::Output("prêt\n".into()))
+        );
         assert_eq!(
             block_on(events.next()),
             Some(Event::Stopped {
@@ -869,6 +1002,48 @@ mod tests {
     }
 
     #[test]
+    fn a_web_source_opens_its_application() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let web = root.join("web");
+        std::fs::create_dir_all(web.join("src")).unwrap();
+        let package = web.join("package.json");
+        let write = |scripts: &str| {
+            let text = format!(r#"{{"scripts":{scripts},"devDependencies":{{"vite":"8"}}}}"#);
+            std::fs::write(&package, text).unwrap();
+        };
+        write(r#"{"build":"vite build","start":"vite"}"#);
+        let found = |name: &str| web_entry(root, Some(&web.join(name)));
+        // Sans page, Vite sert une bibliothèque.
+        assert_eq!(found("src/main.ts"), None);
+        std::fs::write(web.join("index.html"), "").unwrap();
+        for name in [
+            "src/main.ts",
+            "src/App.vue",
+            "src/a/style.css",
+            "index.html",
+        ] {
+            assert_eq!(found(name), Some(package.clone()), "{name}");
+        }
+        for name in [
+            "vite.config.ts",
+            "scripts/outil.js",
+            "src/a.spec.ts",
+            "src/a.py",
+        ] {
+            assert_eq!(found(name), None, "{name}");
+        }
+        assert_eq!(web_script(&web), Some("start"));
+        assert_eq!(web_entry(root, None), Some(package.clone()));
+        assert_eq!(detect(root, None), Some((Target::Web, package.clone())));
+        assert_eq!(working_dir(root, Target::Web, &package), web);
+        // Un fichier d'un autre dossier n'ouvre pas l'application d'à côté.
+        assert_eq!(web_entry(root, Some(&root.join("outil.ts"))), None);
+        write(r#"{"build":"vite build"}"#);
+        assert_eq!(found("src/main.ts"), None);
+    }
+
+    #[test]
     fn a_nest_service_starts_the_application() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -957,6 +1132,97 @@ mod tests {
         assert_eq!(top().1, 21);
         ask("continue", json!({"threadId": 1}));
         until(|event| *event == Event::Closed);
+    }
+
+    /// Le même programme dans une page, servie par un script npm, dans un Chrome sans fenêtre : arrêt dans le `.ts` au premier
+    /// chargement, `this`, retour à la page, et plus de serveur une fois la session fermée.
+    #[test]
+    fn a_page_is_debugged_in_its_source() {
+        let (Ok((node, script)), Some(browser), Some(_)) = (
+            node_adapter(),
+            find_browser(),
+            crate::lsp::find_program("npm"),
+        ) else {
+            return;
+        };
+        let (_dir, root) = typescript_project("{}");
+        let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+        write("package.json", r#"{"scripts":{"dev":"node serveur.js"}}"#);
+        write(
+            "tout/index.html",
+            "<!doctype html><title>Essai</title><script src=\"/essai.js\"></script>",
+        );
+        write(
+            "serveur.js",
+            "const fs = require('fs');\n\
+             const types = { html: 'text/html', js: 'text/javascript', map: 'application/json' };\n\
+             const server = require('http').createServer((q, r) => {\n\
+               const file = 'tout' + (q.url === '/' ? '/index.html' : q.url);\n\
+               if (!fs.existsSync(file)) return r.writeHead(404).end();\n\
+               r.writeHead(200, { 'content-type': types[file.split('.').pop()] }).end(fs.readFileSync(file));\n\
+             }).listen(0, '127.0.0.1', () => console.log(`Local: http://127.0.0.1:${server.address().port}/`));\n",
+        );
+        let source = root.join("src").join("essai.ts");
+        let profile = tempfile::tempdir().unwrap();
+        let (session, mut events) = Session::spawn_with(&node, &[&script], &root).unwrap();
+        let ask = |command: &str, arguments: Value| {
+            block_on(async_timeout(session.request(command, arguments)))
+                .unwrap_or_else(|| panic!("{command} sans réponse"))
+                .unwrap_or_else(|_| panic!("{command} annulé"))
+                .unwrap_or_else(|e| panic!("{command} : {e}"))
+        };
+        let mut said = String::new();
+        let mut until = |wanted: fn(&Event) -> bool| loop {
+            let event = block_on(async_timeout(events.next())).flatten();
+            let event = event.unwrap_or_else(|| panic!("rien ne vient : {said}"));
+            if let Event::Output(text) = &event {
+                said.push_str(text);
+            }
+            if wanted(&event) {
+                break said.clone();
+            }
+            assert!(event != Event::Closed, "fini trop tôt : {said}");
+        };
+        ask("initialize", json!({"adapterID": "chrome"}));
+        drop(session.request(
+            "launch",
+            json!({"browser": browser, "profile": profile.path(), "script": "dev", "cwd": root,
+                "options": ["--headless=new"]}),
+        ));
+        let said = until(|event| *event == Event::Initialized);
+        ask(
+            "setBreakpoints",
+            json!({"source": {"path": source}, "breakpoints": [{"line": 14}]}),
+        );
+        ask("configurationDone", json!({}));
+        until(|event| matches!(event, Event::Stopped { .. }));
+        let stack = ask("stackTrace", json!({"threadId": 1, "levels": 10}));
+        let lines: Vec<_> = (stack["stackFrames"].as_array().unwrap().iter())
+            .map(|f| (f["source"]["path"].as_str().unwrap(), f["line"].as_u64()))
+            .collect();
+        let path = source.to_str().unwrap();
+        assert_eq!(lines, [(path, Some(14)), (path, Some(20))]);
+        let scopes = ask("scopes", json!({"frameId": 0}));
+        let local = &scopes["scopes"][0]["variablesReference"];
+        let variables = ask("variables", json!({"variablesReference": local}));
+        assert_eq!(variables["variables"][0]["name"], "this");
+        assert_eq!(variables["variables"][0]["value"], "Refuge");
+        ask("continue", json!({"threadId": 1}));
+        // La console de la page arrive dans le panneau.
+        until(|event| matches!(event, Event::Output(text) if text == "Mina ouvert\n"));
+        let title = ask("evaluate", json!({"expression": "document.title"}));
+        assert_eq!(title["result"], "\"Essai\"");
+        let address = said.split("http://").nth(1).unwrap();
+        let address = address.split('/').next().unwrap().to_owned();
+        assert!(std::net::TcpStream::connect(&address).is_ok());
+        drop(session);
+        for _ in 0..100 {
+            if std::net::TcpStream::connect(&address).is_err() {
+                return;
+            }
+            thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("le serveur tourne encore");
     }
 
     /// Fermer la session arrête aussi le programme : un serveur garderait son port.

@@ -1,23 +1,34 @@
 // Un adaptateur DAP minimal pour Node : il lance le programme avec `--inspect-brk` et traduit le protocole
 // de l'inspecteur (CDP) en Debug Adapter Protocol, sur l'entrée et la sortie standard.
+// Pour une application web, il lance son serveur de développement puis Chrome, qui parle le même protocole, par un tube :
+// aucun port de débogage n'est ouvert.
 // Aucune dépendance : le client WebSocket est celui de Node (22 et plus).
 // Un script compilé (TypeScript…) est montré par ses sources, que donne sa carte de source.
 'use strict';
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
-const { basename, dirname, resolve: join } = require('node:path');
+const { basename, delimiter, dirname, isAbsolute, relative, resolve: join } = require('node:path');
 const { pathToFileURL, fileURLToPath } = require('node:url');
 
 let seq = 0;
 let child = null;
 let socket = null;
+let wire = null; // envoie un message à l'inspecteur
+let inBrowser = false;
+let browser = null;
+let server = null; // le serveur de développement
+let page = null; // la session de l'onglet
+let address = null; // celle de l'application
 let cdpId = 0;
 const cdpPending = new Map();
 const scripts = new Map(); // scriptId -> url
-const maps = new Map(); // url d'un script compilé -> sa carte de source
+const maps = new Map(); // script compilé -> sa carte de source ; par son url sous Node, par son scriptId dans Chrome, où un
+// même fichier est rechargé avec d'autres lignes
+const loading = new Map(); // scriptId -> la lecture de sa carte, dans Chrome
 let searched = false; // le projet a été fouillé
 const breakpoints = new Map(); // clé du chemin -> { path, wishes, ids, byUrl }
 const references = new Map(); // variablesReference -> objectId
+const locals = new Map(); // variablesReference des variables locales -> { objects, receiver, outer }
 let nextReference = 1;
 let frames = [];
 let started = false; // le premier arrêt (« break on start ») n'est pas montré
@@ -44,12 +55,12 @@ function output(text, category = 'stdout') {
   if (text) emit('output', { category, output: text });
 }
 
-function cdp(method, params = {}) {
+function cdp(method, params = {}, sessionId = page) {
   return new Promise((resolve, reject) => {
-    if (!socket || socket.readyState !== 1) return reject(new Error('inspecteur indisponible'));
+    if (!wire) return reject(new Error('inspecteur indisponible'));
     const id = ++cdpId;
     cdpPending.set(id, { resolve, reject });
-    socket.send(JSON.stringify({ id, method, params }));
+    wire(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
   });
 }
 
@@ -78,6 +89,7 @@ function reference(value) {
 function finish(code) {
   if (exited) return;
   exited = true;
+  wire = null;
   emit('exited', { exitCode: code ?? 0 });
   emit('terminated');
   setTimeout(() => process.exit(0), 50);
@@ -127,6 +139,7 @@ function attach(url) {
     socket.onclose = () => finish(0);
     socket.onmessage = (message) => onCdp(JSON.parse(message.data));
     socket.onopen = async () => {
+      wire = (text) => { if (socket.readyState === 1) socket.send(text); };
       try {
         await cdp('Runtime.enable');
         await cdp('Debugger.enable');
@@ -136,6 +149,106 @@ function attach(url) {
       } catch (error) { reject(error); }
     };
   });
+}
+
+/// Lance le serveur de développement, puis Chrome sur un onglet vide. L'application n'y est ouverte qu'une fois les points
+/// d'arrêt posés.
+async function launchBrowser(request) {
+  const { browser: program, profile, script, cwd, options = [] } = request.arguments;
+  inBrowser = started = true;
+  directory = fs.realpathSync(cwd);
+  try {
+    address = await startServer(script);
+    browser = spawn(program, [
+      '--remote-debugging-pipe', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check',
+      '--disable-background-networking', '--disable-component-update', '--disable-sync',
+      // Ce profil ne garde rien d'assez précieux pour demander le trousseau.
+      '--use-mock-keychain', '--password-store=basic', ...options, 'about:blank',
+    ], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+    await new Promise((resolve, reject) => {
+      browser.on('spawn', resolve);
+      browser.on('error', reject);
+    });
+    browser.on('close', () => finish(0));
+    browser.stdio[3].on('error', () => {});
+    wire = (text) => browser.stdio[3].write(`${text}\0`);
+    let received = Buffer.alloc(0);
+    browser.stdio[4].on('data', (data) => {
+      received = Buffer.concat([received, data]);
+      for (let end; (end = received.indexOf(0)) >= 0;) {
+        const text = received.subarray(0, end).toString();
+        received = received.subarray(end + 1);
+        onCdp(JSON.parse(text));
+      }
+    });
+    const { targetInfos } = await cdp('Target.getTargets');
+    const { targetId } = targetInfos.find((t) => t.type === 'page') ?? await cdp('Target.createTarget', { url: 'about:blank' });
+    ({ sessionId: page } = await cdp('Target.attachToTarget', { targetId, flatten: true }));
+    await cdp('Page.enable');
+    await cdp('Runtime.enable');
+    await cdp('Debugger.enable');
+    await cdp('Debugger.setBlackboxPatterns', { patterns: [INSTALLED.source] });
+    // Un script compilé attend, avant de tourner, que les points d'arrêt de ses sources soient posés.
+    await cdp('Debugger.setInstrumentationBreakpoint', { instrumentation: 'beforeScriptWithSourceMapExecution' });
+    respond(request);
+    emit('initialized');
+  } catch (error) {
+    respond(request, {}, String(error.message ?? error));
+    stopAll();
+  }
+}
+
+/// Lance `npm run <script>` et attend l'adresse qu'il annonce.
+function startServer(script) {
+  return new Promise((resolve, reject) => {
+    const windows = process.platform === 'win32';
+    // npm est un script `.cmd` sous Windows, qui demande un shell ; `script` est l'un des noms que Kiln cherche.
+    server = spawn(windows ? `npm run --silent ${script}` : 'npm', windows ? [] : ['run', '--silent', script], {
+      cwd: directory,
+      shell: windows,
+      // Son propre groupe, pour l'arrêter avec tout ce qu'il a lancé.
+      detached: !windows,
+      // Entrée laissée ouverte : Vite s'arrête quand elle se ferme.
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, PATH: dirname(process.execPath) + delimiter + process.env.PATH, NO_COLOR: '1', BROWSER: 'none' },
+    });
+    let said = '';
+    const slow = setTimeout(() => reject(new Error(`« npm run ${script} » n'a annoncé aucune adresse en deux minutes`)), 120000);
+    const listen = (category) => (data) => {
+      const text = data.toString();
+      output(text, category);
+      if (address) return;
+      said += text.replace(/\x1b\[[0-9;]*m/g, '');
+      // Angular et `react-scripts` nomment le port déjà pris, Vite l'adresse de celui qui tourne pour ce projet.
+      const port = /port (\d+) is already in use|already running on port (\d+)/i.exec(said)?.slice(1).find(Boolean);
+      const busy = port ? `http://localhost:${port}/` : /another \w+ dev process for this project at (https?:\/\/\S+)/i.exec(said)?.[1];
+      const found = busy
+        ?? /(?:(?:local|running|listening|started|ready|open).*?|^\s*)(https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):\d+[^\s'"]*)(?=\s)/im.exec(said)?.[1];
+      if (!found) return;
+      if (busy) output(`\nUn serveur tourne déjà à l'adresse ${busy} : Kiln s'en sert.\n`);
+      clearTimeout(slow);
+      address = found.replace(/0\.0\.0\.0|\[::\]/, 'localhost');
+      resolve(address);
+    };
+    server.stdout.on('data', listen('stdout'));
+    server.stderr.on('data', listen('stderr'));
+    server.on('error', reject);
+    server.on('close', (code) => {
+      server = null;
+      clearTimeout(slow);
+      reject(new Error(`« npm run ${script} » s'est arrêté avec le code ${code}`));
+    });
+  });
+}
+function stopAll() {
+  if (child && !child.killed) child.kill();
+  if (browser && !browser.killed) browser.kill();
+  if (server) {
+    const { pid } = server;
+    server = null;
+    if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true });
+    else try { process.kill(-pid, 'SIGTERM'); } catch { /* déjà fini */ }
+  }
 }
 
 function onCdp(message) {
@@ -148,6 +261,7 @@ function onCdp(message) {
   const { method, params } = message;
   if (method === 'Debugger.scriptParsed') {
     scripts.set(params.scriptId, params.url);
+    if (inBrowser) return void loading.set(params.scriptId, readPageMap(params));
     // Pas trouvé en fouillant le projet (un paquet voisin, du code compilé en mémoire) : ce qu'il exécute en se chargeant a pu
     // tourner avant que ses points d'arrêt soient posés.
     const map = maps.has(params.url) ? undefined : readMap(params);
@@ -156,32 +270,73 @@ function onCdp(message) {
       for (const wanted of breakpoints.values()) place(params.url, map, wanted).catch(() => {});
     }
   } else if (method === 'Debugger.paused') paused(params);
-  else if (method === 'Debugger.resumed') emit('continued', { threadId: 1, allThreadsContinued: true });
-  // La console passe déjà par la sortie standard du programme : ne pas la montrer deux fois.
+  else if (method === 'Debugger.resumed') {
+    frames = [];
+    emit('continued', { threadId: 1, allThreadsContinued: true });
+  }
+  else if (!inBrowser) return; // La console de Node passe déjà par la sortie standard du programme.
+  else if (method === 'Runtime.consoleAPICalled') output(`${params.args.map((a) => (a.type === 'string' ? a.value : show(a))).join(' ')}\n`);
+  else if (method === 'Runtime.exceptionThrown') output(`${params.exceptionDetails.exception?.description ?? params.exceptionDetails.text}\n`, 'stderr');
+  else if (method === 'Runtime.executionContextsCleared') {
+    // La page se recharge : ses scripts, et les points d'arrêt posés dedans, n'existent plus.
+    for (const known of [scripts, maps, loading]) known.clear();
+    for (const wanted of breakpoints.values()) wanted.ids.length = 0;
+  } else if (method === 'Target.detachedFromTarget' && params.sessionId === page) finish(0);
 }
 
 const BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 
+// Ce qui n'est pas du projet : paquets installés, et caches où Vite et Angular les regroupent. Dans une adresse de
+// Webpack, le fichier suit les outils qui l'ont transformé, séparés par des `!`.
+const INSTALLED = /\/node_modules\/[^!]*$|\/\.vite\/|\/\.angular\/|\/@vite\//;
+
 /// La carte de source d'un script : ses fichiers, en chemins du disque. Celles des paquets installés sont ignorées : leurs
 /// sources ne sont en général pas livrées.
 function readMap({ url, sourceMapURL }) {
-  if (!sourceMapURL || !url.startsWith('file:') || url.includes('/node_modules/')) return undefined;
+  if (!sourceMapURL || !url.startsWith('file:') || INSTALLED.test(url)) return undefined;
   try {
-    let at = fileURLToPath(url);
-    let text;
-    if (sourceMapURL.startsWith('data:')) {
-      const comma = sourceMapURL.indexOf(',');
-      const data = sourceMapURL.slice(comma + 1);
-      text = sourceMapURL.slice(0, comma).endsWith(';base64') ? Buffer.from(data, 'base64').toString() : decodeURIComponent(data);
-    } else {
-      at = fileURLToPath(new URL(sourceMapURL, url));
-      text = fs.readFileSync(at, 'utf8');
-    }
-    const map = JSON.parse(text);
-    if (typeof map.mappings !== 'string') return undefined;
-    const files = map.sources.map((source) => sourcePath(source, map.sourceRoot ?? '', dirname(at)));
-    return { files, keys: files.map((file) => file && key(file)), mappings: map.mappings, lines: null };
+    const inline = inlineMap(sourceMapURL);
+    const at = fileURLToPath(inline ? url : new URL(sourceMapURL, url));
+    return parseMap(inline ?? fs.readFileSync(at, 'utf8'), (source, root) => join(dirname(at), root.startsWith('file:') ? fileURLToPath(root) : root, source));
   } catch { return undefined; }
+}
+/// La même, dans Chrome, où le serveur la donne ; pose les points d'arrêt qu'elle permet.
+async function readPageMap({ scriptId, url, sourceMapURL }) {
+  // Webpack range souvent chaque fichier dans un `eval`, à une adresse `webpack-internal:` : sa carte est alors dedans.
+  if (!sourceMapURL || INSTALLED.test(url) || !(/^https?:/.test(url) || sourceMapURL.startsWith('data:'))) return;
+  try {
+    const at = new URL(sourceMapURL, url);
+    const text = inlineMap(sourceMapURL) ?? await (await fetch(at)).text();
+    const base = at.protocol === 'data:' ? url : at;
+    const map = parseMap(text, (source, root) => (isAbsolute(source) && source.startsWith(directory) ? source : pathOf(new URL(root + source, base).href)));
+    if (!map || !scripts.has(scriptId)) return;
+    maps.set(scriptId, map);
+    for (const wanted of breakpoints.values()) await place(scriptId, map, wanted);
+  } catch { /* sans carte, on montre le script tel quel */ }
+}
+function inlineMap(sourceMapURL) {
+  if (!sourceMapURL.startsWith('data:')) return undefined;
+  const comma = sourceMapURL.indexOf(',');
+  const data = sourceMapURL.slice(comma + 1);
+  return sourceMapURL.slice(0, comma).endsWith(';base64') ? Buffer.from(data, 'base64').toString() : decodeURIComponent(data);
+}
+function parseMap(text, locate) {
+  const map = JSON.parse(text);
+  if (typeof map.mappings !== 'string') return undefined;
+  const files = map.sources.map((source, index) => {
+    if (!source) return undefined;
+    if (source.startsWith('file:')) return fileURLToPath(source);
+    // Webpack nomme ses sources `webpack://projet/./src/main.ts`, depuis le dossier du projet.
+    const packed = /^webpack:\/\/[^/]*\/(.*)$/.exec(source);
+    if (!packed) return locate(source, map.sourceRoot ?? '');
+    const file = isAbsolute(packed[1]) ? packed[1] : join(directory, packed[1].replace(/\?.*$/, ''));
+    // Plusieurs étapes d'un même fichier portent son nom, suivi d'une empreinte : seule celle qui a son texte est la source.
+    const content = map.sourcesContent?.[index];
+    if (typeof content !== 'string' || !/\?[0-9a-f]+$/.test(packed[1])) return file;
+    const lines = (text) => text.replaceAll('\r\n', '\n');
+    try { return lines(fs.readFileSync(file, 'utf8')) === lines(content) ? file : undefined; } catch { return undefined; }
+  });
+  return { files, keys: files.map((file) => file && key(file)), mappings: map.mappings, lines: null };
 }
 /// Les scripts compilés du projet, lus avant qu'ils tournent : Node n'attend pas le débogueur quand il en charge un.
 function searchProject() {
@@ -207,15 +362,6 @@ function searchProject() {
       }
     }
   }
-}
-function sourcePath(source, root, folder) {
-  if (!source) return undefined;
-  if (source.startsWith('file:')) return fileURLToPath(source);
-  // Webpack nomme ses sources `webpack://projet/./src/main.ts`, depuis le dossier du projet.
-  const packed = /^webpack:\/\/[^/]*\/(.*)$/.exec(source);
-  if (packed) return join(directory, packed[1].replace(/\?.*$/, ''));
-  if (root.startsWith('file:')) root = fileURLToPath(root);
-  return join(folder, root, source);
 }
 /// Un même fichier s'écrit de plusieurs façons sous Windows : majuscules, `/` ou `\`.
 function key(path) { return process.platform === 'win32' ? join(path).toLowerCase() : path; }
@@ -249,7 +395,7 @@ function linesOf(map) {
 /// Où montrer un endroit du code qui tourne. `added` : le compilateur l'a ajouté, aucune source ne le contient.
 function placeOf({ scriptId, lineNumber, columnNumber = 0 }) {
   const url = scripts.get(scriptId) ?? '';
-  const map = maps.get(url);
+  const map = maps.get(inBrowser ? scriptId : url);
   if (map) {
     const segments = linesOf(map)[lineNumber] ?? [];
     const found = segments.findLast((s) => s[0] <= columnNumber) ?? segments[0];
@@ -259,11 +405,12 @@ function placeOf({ scriptId, lineNumber, columnNumber = 0 }) {
 }
 
 /// Pose les points d'arrêt d'un fichier dans un script compilé ; rend les lignes où ils tombent, la suivante qui a du code.
-async function place(url, map, wanted) {
+async function place(script, map, wanted) {
   const file = map.keys.indexOf(key(wanted.path));
   if (file < 0) return;
+  const url = inBrowser ? scripts.get(script) : script;
   // Un script compilé en mémoire porte l'adresse de sa source, mais pas ses lignes.
-  if (key(pathOf(url)) === key(wanted.path)) await forget(wanted.byUrl.splice(0));
+  if (key(pathOf(url) ?? '') === key(wanted.path)) await forget(wanted.byUrl.splice(0));
   for (const wish of wanted.wishes) {
     let best = null;
     linesOf(map).forEach((segments, row) => {
@@ -274,10 +421,11 @@ async function place(url, map, wanted) {
     if (!best) continue;
     wish.at = best.line + 1;
     try {
-      const { breakpointId } = await cdp('Debugger.setBreakpointByUrl', {
-        lineNumber: best.row, columnNumber: best.column, urlRegex: `^${escapeRegex(url)}$`,
-        ...(wish.condition ? { condition: wish.condition } : {}),
-      });
+      const where = { lineNumber: best.row, columnNumber: best.column };
+      const condition = wish.condition ? { condition: wish.condition } : {};
+      const { breakpointId } = inBrowser
+        ? await cdp('Debugger.setBreakpoint', { location: { scriptId: script, ...where }, ...condition })
+        : await cdp('Debugger.setBreakpointByUrl', { ...where, urlRegex: `^${escapeRegex(url)}$`, ...condition });
       wanted.ids.push(breakpointId);
     } catch { /* déjà posé au même endroit */ }
   }
@@ -288,7 +436,11 @@ async function forget(ids) {
   for (const breakpointId of ids) await cdp('Debugger.removeBreakpoint', { breakpointId }).catch(() => {});
 }
 
-function paused(params) {
+async function paused(params) {
+  if (params.reason === 'instrumentation') {
+    await loading.get(params.data?.scriptId ?? params.callFrames[0]?.location.scriptId);
+    return void cdp('Debugger.resume').catch(() => {});
+  }
   const byBreakpoint = (params.hitBreakpoints ?? []).length > 0;
   // Le premier arrêt est celui de `--inspect-brk` : on le saute, sauf si une ligne s'y trouve.
   if (!started && !byBreakpoint && params.reason !== 'exception') {
@@ -303,6 +455,7 @@ function paused(params) {
   }
   frames = params.callFrames;
   references.clear();
+  locals.clear();
   const reason = byBreakpoint ? 'breakpoint' : params.reason === 'exception' ? 'exception' : 'step';
   emit('stopped', { reason, threadId: 1, allThreadsStopped: true });
 }
@@ -312,8 +465,22 @@ function resume(method) {
   cdp(method).catch(() => {});
 }
 
+/// Le fichier du disque que montre une url.
 function pathOf(url) {
-  try { return url.startsWith('file:') ? fileURLToPath(url) : undefined; } catch { return undefined; }
+  try {
+    if (url.startsWith('file:')) return fileURLToPath(url);
+    if (!inBrowser || new URL(url).origin !== new URL(address).origin) return undefined;
+    const path = decodeURIComponent(new URL(url).pathname);
+    // Vite donne ainsi les fichiers hors de son dossier.
+    if (path.startsWith('/@fs/')) return join(path.slice(process.platform === 'win32' ? 5 : 4));
+    // L'application peut être servie sous un préfixe (`/admin/src/main.ts`).
+    const parts = path.split('/').filter(Boolean);
+    for (; parts.length; parts.shift()) {
+      const file = join(directory, ...parts);
+      if (fs.existsSync(file)) return file;
+    }
+  } catch { /* pas un fichier */ }
+  return undefined;
 }
 function escapeRegex(text) { return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
 
@@ -327,15 +494,17 @@ async function setBreakpoints(request) {
     try {
       const set = await cdp('Debugger.setBreakpointByUrl', {
         lineNumber: wish.line - 1,
-        urlRegex: escapeRegex(pathToFileURL(path).href),
+        urlRegex: inBrowser
+          ? `^https?://.*/${escapeRegex(encodeURI(relative(directory, path).replaceAll('\\', '/')))}(\\?[tv]=[^&]*)?$` // pas `App.vue?type=style` : Vite sert aussi le style à cette adresse
+          : escapeRegex(pathToFileURL(path).href),
         ...(wish.condition ? { condition: wish.condition } : {}),
       });
       wanted.byUrl.push(set.breakpointId);
       wish.set = true;
     } catch { wish.set = false; }
   }
-  if (!/\.[cm]?js$/.test(path)) searchProject();
-  for (const [url, map] of [...maps]) await place(url, map, wanted);
+  if (!inBrowser && !/\.[cm]?js$/.test(path)) searchProject();
+  for (const [script, map] of [...maps]) await place(script, map, wanted);
   respond(request, { breakpoints: wanted.wishes.map(({ line, at, set }) => ({ verified: set, line: at ?? line })) });
 }
 
@@ -349,13 +518,13 @@ async function handle(request) {
     switch (request.command) {
       case 'initialize':
         return respond(request, { supportsConfigurationDoneRequest: true, supportsConditionalBreakpoints: true, supportsEvaluateForHovers: true });
-      case 'launch': return await launch(request);
+      case 'launch': return await (args.browser ? launchBrowser : launch)(request);
       case 'setBreakpoints': return await setBreakpoints(request);
       case 'setExceptionBreakpoints': return respond(request);
       case 'configurationDone':
         configured = true;
         respond(request);
-        return void cdp('Runtime.runIfWaitingForDebugger').catch(() => {});
+        return void cdp(...(inBrowser ? ['Page.navigate', { url: address }] : ['Runtime.runIfWaitingForDebugger'])).catch(() => {});
       case 'threads': return respond(request, { threads: [{ id: 1, name: 'main' }] });
       case 'stackTrace': {
         // Les fonctions internes de Node (`node:…`) ne disent rien du programme : on ne les montre pas.
@@ -374,18 +543,29 @@ async function handle(request) {
       }
       case 'scopes': {
         const frame = frames[args.frameId];
-        const scopes = (frame?.scopeChain ?? []).filter((s) => s.type !== 'global').map((scope) => ({
-          name: scopeName(scope.type), variablesReference: reference(scope.object), expensive: false,
-        }));
-        return respond(request, { scopes });
+        const chain = (frame?.scopeChain ?? []).filter((s) => s.type !== 'global');
+        if (!chain.length) return respond(request, { scopes: [] });
+        // Une fonction a une portée par bloc, et parfois une pour ses paramètres : on les montre ensemble.
+        const last = chain.findLastIndex((s) => s.type === 'local');
+        const own = last < 0 ? Math.max(1, chain.findIndex((s) => s.type !== 'block')) : last + 1;
+        const outer = chain.slice(own).map((scope) => ({ name: scopeName(scope.type), variablesReference: reference(scope.object), expensive: false }));
+        const id = nextReference++;
+        locals.set(id, { objects: chain.slice(0, own).map((s) => s.object.objectId), receiver: frame.this, outer });
+        return respond(request, { scopes: [{ name: scopeName('local'), variablesReference: id, expensive: false }, ...outer] });
       }
       case 'variables': {
-        const objectId = references.get(args.variablesReference);
-        if (!objectId) return respond(request, { variables: [] });
-        const { result } = await cdp('Runtime.getProperties', { objectId, ownProperties: true, accessorPropertiesOnly: false });
-        const variables = result
-          .filter((p) => p.value || p.get)
-          .map((p) => ({ name: p.name, value: p.value ? show(p.value) : '(accesseur)', variablesReference: reference(p.value) }));
+        const local = locals.get(args.variablesReference);
+        const objects = local?.objects ?? [references.get(args.variablesReference)].filter(Boolean);
+        const seen = new Map();
+        if (local?.receiver && local.receiver.type !== 'undefined') seen.set('this', { value: local.receiver });
+        for (const objectId of objects) {
+          const { result } = await cdp('Runtime.getProperties', { objectId, ownProperties: true, accessorPropertiesOnly: false });
+          // Le bloc le plus proche cache les variables du même nom plus loin.
+          for (const p of result) if ((p.value || p.get) && !seen.has(p.name)) seen.set(p.name, p);
+        }
+        const variables = [...seen].map(([name, p]) => ({ name, value: p.value ? show(p.value) : '(accesseur)', variablesReference: reference(p.value) }));
+        // Ce que la fonction voit autour d'elle se déplie à la demande.
+        for (const { name, variablesReference } of local?.outer ?? []) variables.push({ name: `(${name.toLowerCase()})`, value: '', variablesReference });
         return respond(request, { variables });
       }
       case 'evaluate': {
@@ -404,7 +584,7 @@ async function handle(request) {
       case 'pause': respond(request); return void cdp('Debugger.pause');
       case 'disconnect':
         respond(request);
-        if (child) child.kill();
+        stopAll();
         return void setTimeout(() => process.exit(0), 50);
       default: return respond(request);
     }
@@ -426,5 +606,6 @@ process.stdin.on('data', (data) => {
     handle(JSON.parse(body));
   }
 });
-process.stdin.on('end', () => { if (child) child.kill(); process.exit(0); });
-process.on('exit', () => { if (child && !child.killed) child.kill(); });
+process.stdin.on('end', () => process.exit(0));
+process.on('SIGTERM', () => process.exit(0));
+process.on('exit', stopAll);
