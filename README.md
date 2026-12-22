@@ -7,7 +7,8 @@ débogueur, bases de données, services, Docker, Kubernetes, GitHub et audit de 
 100 Mo seul, et des limites de mémoire et de processeur réglables pour chaque serveur de langage.
 
 **L'atelier** confie une tâche à Claude Code dans une copie du projet, enfermée ; vous relisez ses changements bloc par bloc,
-et seul ce que vous reprenez arrive dans votre code. Sur macOS et Linux, pas encore sous Windows.
+et seul ce que vous reprenez arrive dans votre code. Sous Windows, il
+demande Windows 11 24H2 ou plus récent, à jour.
 
 Vous venez de VS Code ? Kiln reprend vos réglages, raccourcis et extraits, et lit les tâches de vos projets.
 

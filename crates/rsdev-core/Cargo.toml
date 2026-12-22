@@ -39,3 +39,9 @@ base64 = "0.23"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 jsonschema = { version = "0.67", default-features = false }
 serde-saphyr = "3"
+
+# L'enclos de l'atelier (Microsoft Execution Containers). Version fixe : c'est lui qui ferme la porte à l'agent.
+[target.'cfg(windows)'.dependencies]
+mxc-sdk = "=1.3.0"
+# Visual C++ ne se cherche pas depuis l'enclos.
+find-msvc-tools = "0.1.18"

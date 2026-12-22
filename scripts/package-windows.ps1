@@ -24,6 +24,14 @@ $env:AWS_LC_SYS_PREBUILT_NASM = '1'
 cargo build --release --locked -p rsdev-app -p rsdev-cli
 Assert-Ok 'La compilation'
 
+# Aucune télémétrie : `mxc-sdk` (l'enclos de l'atelier) en enverrait à Microsoft sans le réglage de .cargo\config.toml.
+$dossier = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }
+$reglages = @(Get-ChildItem (Join-Path $dossier 'release\build') -Recurse -Filter provider_def.rs)
+if (-not $reglages) { throw 'mxc-sdk : réglage de la télémétrie introuvable, à revoir.' }
+if ($reglages | Where-Object { -not (Select-String -Quiet -SimpleMatch 'IS_UTC_ROUTED: bool = false' $_.FullName) }) {
+    throw 'mxc-sdk est compilé avec sa télémétrie : voir .cargo\config.toml.'
+}
+
 $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches.Groups[1].Value
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path (Get-Location) 'target' }
 $targetAvant = $env:CARGO_TARGET_DIR

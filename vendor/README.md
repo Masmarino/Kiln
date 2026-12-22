@@ -5,7 +5,7 @@ ici, par `[patch.crates-io]` dans `Cargo.toml`, par son successeur sous l'ancien
 
 | Dossier | Ce que c'est | Demandé par | À retirer quand |
 |---|---|---|---|
-| `chrono` | coquille vide, jamais compilée | `serde_with` (option non activée), par `agent-client-protocol` | `serde_with` ne la cite plus |
+| `chrono` | coquille, compilée sous Windows seulement : ne lit aucune date | `serde_with` (option non activée), par `agent-client-protocol` ; `mxc-sdk` (deux usages que Kiln n'emploie pas) | aucun des deux ne la cite plus |
 | `paste` | relais vers `pastey` | `oracle`, `gpui-component` | aucun des deux ne le demande |
 | `ttf-parser` | relais vers `skrifa` (deux questions seulement) | `gpui`, `gpui_renderer_wgpu` | GPUI passe à `skrifa` |
 | `fontdb` | relais de la 0.23 vers la 0.24, même interface | `cosmic-text` | `cosmic-text` demande la 0.24 |

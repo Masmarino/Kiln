@@ -1,11 +1,16 @@
 //! L'enclos : l'agent, et tout ce qu'il lance, n'écrivent que dans la copie et deux dossiers à lui, et ne lisent du disque
 //! que le système et les outils. Le dossier personnel (clés, mots de passe, autres projets) reste invisible.
 //!
-//! Sur Mac, `sandbox-exec` (Apple le déconseille mais le livre) ; sous Linux, `bubblewrap`. Ailleurs, ou s'il manque, l'agent
-//! ne démarre pas : jamais de repli sans enclos.
+//! Sur Mac, `sandbox-exec` (Apple le déconseille mais le livre) ; sous Linux, `bubblewrap` ; sous Windows, les conteneurs de
+//! processus du système (voir `windows`). Ailleurs, ou s'il manque, l'agent ne démarre pas : jamais de repli sans enclos.
 //!
-//! Ce que l'enclos ne ferme pas : le réseau. L'agent joint son fournisseur, donc aussi le reste d'Internet et les serveurs du
-//! poste (une base sur `localhost`). Sous Linux, les sockets « abstraites » (X11) en font partie.
+//! Ce que l'enclos ne ferme pas : le réseau. L'agent joint son fournisseur, donc aussi le reste d'Internet et, sauf sous
+//! Windows, les serveurs du poste (une base sur `localhost`). Sous Linux, les sockets « abstraites » (X11) en font partie.
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::set_launcher;
 
 use std::{
     collections::BTreeMap,
@@ -13,6 +18,7 @@ use std::{
 };
 
 /// Les seules variables transmises : ni jeton, ni clé, ni agent SSH.
+#[cfg(not(windows))]
 const KEPT: [&str; 9] = [
     "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "USER", "LOGNAME", "SHELL", "TZ",
 ];
@@ -37,6 +43,29 @@ pub struct Launch {
     pub env: BTreeMap<String, String>,
 }
 
+impl Launch {
+    /// La même, son environnement écrit dans les arguments, qui se lisent dans la liste des processus : rien de secret.
+    pub fn inline(self) -> (PathBuf, Vec<String>) {
+        let set = self
+            .env
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"));
+        #[cfg(not(windows))]
+        {
+            let mut args: Vec<String> = set.collect();
+            args.push(self.program.to_string_lossy().into_owned());
+            args.extend(self.args);
+            ("/usr/bin/env".into(), args)
+        }
+        // Le relais les lit après le contrat de l'enclos.
+        #[cfg(windows)]
+        {
+            let set: Vec<String> = set.collect();
+            (self.program, [self.args, set].concat())
+        }
+    }
+}
+
 impl Enclosure {
     /// `program` et ses arguments, enfermés. `env` s'ajoute à un environnement vidé.
     pub fn launch(
@@ -48,10 +77,12 @@ impl Enclosure {
         let mut read = self.read.clone();
         read.extend(tool_dirs(
             std::env::var_os("PATH").as_deref(),
-            dirs().as_deref(),
+            crate::platform::home().as_deref(),
         ));
         read.retain(|p| p.exists());
-        let read: Vec<PathBuf> = read.iter().filter_map(|p| p.canonicalize().ok()).collect();
+        let read: Vec<PathBuf> = (read.iter())
+            .filter_map(|p| crate::platform::canonical(p).ok())
+            .collect();
         let mut all = env.clone();
         for (name, value) in [
             ("HOME", self.home.clone()),
@@ -62,12 +93,26 @@ impl Enclosure {
         ] {
             all.insert(name.into(), text(&value)?);
         }
-        if let Some(rustup) = dirs()
+        if let Some(rustup) = crate::platform::home()
             .map(|home| home.join(".rustup"))
             .filter(|p| p.is_dir())
         {
             all.insert("RUSTUP_HOME".into(), text(&rustup)?);
         }
+        #[cfg(windows)]
+        return self.launch_windows(program, args, &read, all);
+        #[cfg(not(windows))]
+        self.launch_unix(program, args, &read, all)
+    }
+
+    #[cfg(not(windows))]
+    fn launch_unix(
+        &self,
+        program: &Path,
+        args: &[String],
+        read: &[PathBuf],
+        mut all: BTreeMap<String, String>,
+    ) -> Result<Launch, String> {
         // Les noms seulement : une valeur dans les arguments se lirait dans la liste des processus.
         let names = std::env::vars_os().filter_map(|(name, _)| name.into_string().ok());
         // `/usr/bin/git` passe par `xcrun`, qui veut un cache hors de l'enclos : le vrai Git d'Apple d'abord. Ouvrir ce cache
@@ -84,7 +129,7 @@ impl Enclosure {
         // Il démarre dans la copie : le dossier courant de Kiln lui est fermé.
         let mut line = vec!["-C".to_owned(), text(&self.copy)?];
         line.extend(forget(names, &all));
-        line.extend(walls(self, &read)?);
+        line.extend(walls(self, read)?);
         line.push(text(program)?);
         line.extend(args.iter().cloned());
         Ok(Launch {
@@ -96,6 +141,7 @@ impl Enclosure {
 }
 
 /// Les arguments d'`env` qui oublient toutes les variables héritées, sauf celles qu'on garde ou qu'on redéfinit.
+#[cfg(not(windows))]
 fn forget(inherited: impl Iterator<Item = String>, set: &BTreeMap<String, String>) -> Vec<String> {
     inherited
         .filter(|name| !KEPT.contains(&name.as_str()) && !set.contains_key(name))
@@ -109,12 +155,9 @@ fn text(path: &Path) -> Result<String, String> {
         .ok_or_else(|| format!("chemin illisible : {}", path.display()))
 }
 
-fn dirs() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from)
-}
-
 /// Les dossiers d'outils du `PATH` qui sont dans le dossier personnel, et les chaînes Rust. Un `…/bin` amène le dossier qui le
-/// contient (`~/.nvm/versions/node/v24`), sauf ceux où d'autres choses se rangent (`~`, `~/.local`, `~/.cargo`).
+/// contient (`~/.nvm/versions/node/v24`), sauf ceux où d'autres choses se rangent (`~`, `~/.local`, `~/.cargo`). Sous Windows,
+/// `cmd` (Git) et `Scripts` (Python) valent `bin`.
 fn tool_dirs(path: Option<&std::ffi::OsStr>, home: Option<&Path>) -> Vec<PathBuf> {
     let Some(home) = home else {
         return Vec::new();
@@ -124,11 +167,19 @@ fn tool_dirs(path: Option<&std::ffi::OsStr>, home: Option<&Path>) -> Vec<PathBuf
         home.join(".local"),
         home.join(".cargo"),
         home.join("Library"),
+        home.join("AppData/Local"),
+        home.join("AppData/Roaming"),
     ];
+    let bins: &[&str] = if cfg!(windows) {
+        &["bin", "cmd", "Scripts"]
+    } else {
+        &["bin"]
+    };
+    let is_bin = |dir: &Path| bins.iter().any(|b| dir.ends_with(b));
     let mut found: Vec<PathBuf> = std::env::split_paths(path.unwrap_or_default())
         .filter(|dir| dir.starts_with(home) && dir != home)
         .map(|dir| match dir.parent() {
-            Some(parent) if dir.ends_with("bin") && !shared.iter().any(|s| s == parent) => {
+            Some(parent) if is_bin(&dir) && !shared.iter().any(|s| s == parent) => {
                 parent.to_owned()
             }
             _ => dir,
@@ -140,6 +191,13 @@ fn tool_dirs(path: Option<&std::ffi::OsStr>, home: Option<&Path>) -> Vec<PathBuf
 }
 
 /// Vrai si ce système sait enfermer un agent ; sinon, pourquoi.
+#[cfg(windows)]
+pub fn available() -> Result<(), String> {
+    windows::available()
+}
+
+/// Vrai si ce système sait enfermer un agent ; sinon, pourquoi.
+#[cfg(not(windows))]
 pub fn available() -> Result<(), String> {
     let nowhere = PathBuf::from("/");
     let empty = Enclosure {
@@ -285,7 +343,16 @@ fn walls(enclosure: &Enclosure, read: &[PathBuf]) -> Result<Vec<String>, String>
     Ok(line)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+/// À appeler en tout premier par les programmes qui lancent l'atelier : sous Windows, l'enclos les relance pour tenir l'agent
+/// (voir `windows`). Ne rend la main que si ce n'est pas le cas.
+pub fn relay_if_asked() {
+    #[cfg(windows)]
+    if let Some(code) = windows::relay(std::env::args().skip(1)) {
+        std::process::exit(code);
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn walls(_: &Enclosure, _: &[PathBuf]) -> Result<Vec<String>, String> {
     Err("l'atelier ne sait pas encore enfermer un agent sur ce système".into())
 }
@@ -303,7 +370,7 @@ mod tests {
 
     fn trial() -> Trial {
         // Dans le dossier personnel, comme le vrai : /tmp est à part sous Linux.
-        let base = dirs().unwrap();
+        let base = crate::platform::home().unwrap();
         let dir = tempfile::Builder::new()
             .prefix(".kiln-enclos-")
             .tempdir_in(base)

@@ -10,6 +10,7 @@ use std::{io::Write as _, path::PathBuf, time::Duration};
 use rsdev_core::atelier::{Agent, Event, Workcopy, run};
 
 fn main() {
+    rsdev_core::atelier::enclos::relay_if_asked();
     if let Err(error) = start() {
         eprintln!("Échec : {error}");
         std::process::exit(1);

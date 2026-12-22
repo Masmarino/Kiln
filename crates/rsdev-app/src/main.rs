@@ -35,6 +35,7 @@ use std::path::PathBuf;
 
 /// `rsdev [dossier]…` : une fenêtre par dossier.
 fn main() {
+    rsdev_core::atelier::enclos::relay_if_asked();
     // SAFETY: rien n'a encore lancé de thread.
     unsafe { rsdev_core::environment::adopt_login_path() };
     let mut roots: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
