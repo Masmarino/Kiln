@@ -224,8 +224,18 @@ impl Drop for Session {
         if let Ok(mut child) = self.child.lock()
             && let Some(mut child) = child.take()
         {
-            child.kill().ok();
-            child.wait().ok();
+            // L'adaptateur arrête le programme qu'il a lancé ; tué net, il le laisserait tourner, et un serveur garderait son port.
+            drop(self.request("disconnect", json!({"terminateDebuggee": true})));
+            thread::spawn(move || {
+                for _ in 0..40 {
+                    if !matches!(child.try_wait(), Ok(None)) {
+                        return;
+                    }
+                    thread::sleep(std::time::Duration::from_millis(50));
+                }
+                child.kill().ok();
+                child.wait().ok();
+            });
         }
     }
 }
@@ -441,7 +451,8 @@ pub fn python_entry(root: &Path, active: Option<&Path>) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// Le programme Node à déboguer : le fichier ouvert s'il est exécutable par Node, sinon le `main` du projet.
+/// Le programme Node à déboguer : le fichier ouvert s'il est exécutable par Node, sinon le `main` du projet. Dans un projet
+/// NestJS, son point d'entrée.
 pub fn node_entry(root: &Path, active: Option<&Path>) -> Option<PathBuf> {
     let runnable = |p: &Path| {
         p.extension().is_some_and(|e| {
@@ -451,7 +462,17 @@ pub fn node_entry(root: &Path, active: Option<&Path>) -> Option<PathBuf> {
         })
     };
     if let Some(path) = active.filter(|p| runnable(p) && p.starts_with(root)) {
+        // Un contrôleur ou un service de NestJS ne se lance pas seul : c'est l'application qu'on débogue.
+        if let Some((entry, sources)) = nest_entry(&crate::task::language_project(root, path))
+            && path.starts_with(sources)
+            && !std::fs::read_to_string(path).is_ok_and(|t| t.contains("NestFactory."))
+        {
+            return Some(entry);
+        }
         return Some(path.to_path_buf());
+    }
+    if let Some((entry, _)) = nest_entry(root) {
+        return Some(entry);
     }
     let package = std::fs::read_to_string(root.join("package.json")).ok()?;
     let main = serde_json::from_str::<Value>(&package)
@@ -461,6 +482,136 @@ pub fn node_entry(root: &Path, active: Option<&Path>) -> Option<PathBuf> {
         .unwrap_or("index.js")
         .to_owned();
     Some(root.join(main)).filter(|p| p.is_file())
+}
+
+/// L'entrée d'un projet NestJS (`src/main.ts`), d'après son `nest-cli.json`, et le dossier de ses sources.
+fn nest_entry(project: &Path) -> Option<(PathBuf, PathBuf)> {
+    let text = std::fs::read_to_string(project.join("nest-cli.json")).ok()?;
+    let config: Value = serde_json::from_str(&text).ok()?;
+    let sources = project.join(config["sourceRoot"].as_str().unwrap_or("src"));
+    let entry = sources.join(format!(
+        "{}.ts",
+        config["entryFile"].as_str().unwrap_or("main")
+    ));
+    entry.is_file().then_some((entry, sources))
+}
+
+/// Ce que Node doit lancer pour `entry`. Un fichier TypeScript d'un projet qui se compile (`tsconfig.json` avec un `outDir`,
+/// TypeScript installé) l'est d'abord, par les outils du projet : on rend le JavaScript obtenu, dont la carte de source ramène
+/// au `.ts`. Sinon `entry`, que Node lance en retirant ses types. `project` est son paquet npm, dans `root`. Long.
+pub fn node_program(root: &Path, project: &Path, entry: &Path) -> Result<PathBuf, String> {
+    if !(entry.extension()).is_some_and(|e| e == "ts" || e == "mts" || e == "cts") {
+        return Ok(entry.to_path_buf());
+    }
+    // Dans un monorepo, les paquets sont souvent installés à la racine.
+    let installed = |tool: &str| {
+        (project.ancestors().take_while(|d| d.starts_with(root)))
+            .map(|d| d.join("node_modules").join(tool))
+            .find(|p| p.is_file())
+    };
+    let config = ["tsconfig.build.json", "tsconfig.json"]
+        .iter()
+        .map(|name| project.join(name))
+        .find(|p| p.is_file());
+    let (Some(tsc), Some(config)) = (installed("typescript/bin/tsc"), config) else {
+        return Ok(entry.to_path_buf());
+    };
+    let node = crate::lsp::find_program("node").ok_or("node introuvable")?;
+    let run = |tool: &Path, args: &[&str]| -> Result<String, String> {
+        let out = crate::platform::command(&node)
+            .arg(tool)
+            .args(args)
+            .current_dir(project)
+            .output()
+            .map_err(|e| e.to_string())?;
+        // `tsc` écrit ses erreurs sur la sortie standard.
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        if out.status.success() {
+            Ok(said)
+        } else {
+            Err(said + &String::from_utf8_lossy(&out.stderr))
+        }
+    };
+    let config = config.to_string_lossy().into_owned();
+    let shown: Value = serde_json::from_str(&run(&tsc, &["-p", &config, "--showConfig"])?)
+        .map_err(|e| format!("{config} : {e}"))?;
+    let options = &shown["compilerOptions"];
+    let on = |name: &str| options[name] == true;
+    let Some(out_dir) = options["outDir"].as_str() else {
+        return Ok(entry.to_path_buf());
+    };
+    if on("noEmit") || on("emitDeclarationOnly") {
+        return Ok(entry.to_path_buf());
+    }
+    let mapped = on("sourceMap") || on("inlineSourceMap");
+    match installed("@nestjs/cli/bin/nest.js").filter(|_| nest_entry(project).is_some()) {
+        // Il copie aussi les fichiers joints, et applique ses greffons.
+        Some(nest) if mapped => run(&nest, &["build"])?,
+        Some(_) => return Err(format!("ajoutez \"sourceMap\": true à {config}")),
+        None if mapped => run(&tsc, &["-p", &config])?,
+        None => run(&tsc, &["-p", &config, "--sourceMap"])?,
+    };
+    let out_dir: PathBuf = project.join(out_dir).components().collect();
+    let script = compiled(&out_dir, entry).ok_or_else(|| {
+        format!(
+            "{} n'est pas compilé dans {} : {config} le laisse de côté",
+            entry.display(),
+            out_dir.display()
+        )
+    })?;
+    // Sans carte, aucun point d'arrêt du `.ts` ne serait atteint.
+    if !std::fs::read_to_string(&script).is_ok_and(|t| t.contains("//# sourceMappingURL=")) {
+        return Err(format!(
+            "{} n'a pas de carte de source. Si le projet passe par Webpack, ajoutez `devtool: 'source-map'` à son \
+             webpack.config.js",
+            script.display()
+        ));
+    }
+    Ok(script)
+}
+
+/// Le JavaScript tiré de `entry` dans `out_dir` : celui dont la carte de source le cite, sinon celui dont le chemin lui
+/// ressemble le plus (`dist/outils/a.js` pour `src/outils/a.ts`).
+fn compiled(out_dir: &Path, entry: &Path) -> Option<PathBuf> {
+    let source = crate::platform::canonical(entry).ok()?;
+    let stem = entry.with_extension("");
+    let cites = |script: &Path| {
+        let map = PathBuf::from(format!("{}.map", script.display()));
+        let map: Value = serde_json::from_slice(&std::fs::read(map).ok()?).ok()?;
+        let base = (script.parent()?).join(map["sourceRoot"].as_str().unwrap_or_default());
+        Some(
+            (map["sources"].as_array()?.iter())
+                .filter_map(|s| crate::platform::canonical(&base.join(s.as_str()?)).ok())
+                .any(|s| s == source),
+        )
+    };
+    let mut best = None;
+    let mut folders = vec![out_dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for item in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            let path = item.path();
+            if item.file_type().is_ok_and(|t| t.is_dir()) {
+                if item.file_name() != "node_modules" {
+                    folders.push(path);
+                }
+                continue;
+            }
+            let is_script =
+                (path.extension()).is_some_and(|e| e == "js" || e == "mjs" || e == "cjs");
+            let Some(relative) = (path.strip_prefix(out_dir).ok())
+                .filter(|_| is_script)
+                .map(|p| p.with_extension(""))
+                .filter(|p| stem.ends_with(p))
+            else {
+                continue;
+            };
+            let rank = (cites(&path).unwrap_or(false), relative.components().count());
+            if best.as_ref().is_none_or(|(found, _)| rank > *found) {
+                best = Some((rank, path));
+            }
+        }
+    }
+    best.map(|(_, path)| path)
 }
 
 /// Compile le projet et rend le binaire à déboguer, ou les erreurs du compilateur.
@@ -659,6 +810,202 @@ mod tests {
             output.contains("début") && output.contains("total 42"),
             "{output:?}"
         );
+    }
+
+    /// Un projet TypeScript qui se compile : son code, et un faux `tsc` qui rend ce que le vrai en tire.
+    fn typescript_project(config: &str) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::platform::canonical(dir.path()).unwrap();
+        for (path, text) in [
+            ("package.json", "{}"),
+            ("tsconfig.json", config),
+            ("src/essai.ts", include_str!("../tests/typescript/essai.ts")),
+            (
+                "tout/essai.js",
+                include_str!("../tests/typescript/essai.js"),
+            ),
+            (
+                "tout/essai.js.map",
+                include_str!("../tests/typescript/essai.js.map"),
+            ),
+            (
+                "node_modules/typescript/bin/tsc",
+                "const fs = require('fs');\n\
+                 if (process.argv.includes('--showConfig')) console.log(fs.readFileSync('tsconfig.json', 'utf8'));\n\
+                 else if (fs.existsSync('faute')) { console.log('src/essai.ts(1,1): error'); process.exit(2); }\n\
+                 else fs.cpSync('tout', 'dist', { recursive: true });\n",
+            ),
+        ] {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        (dir, root)
+    }
+
+    #[test]
+    fn typescript_is_compiled_only_when_its_project_does() {
+        if crate::lsp::find_program("node").is_none() {
+            return;
+        }
+        let (_dir, root) =
+            typescript_project(r#"{"compilerOptions":{"outDir":"./dist","sourceMap":true}}"#);
+        let entry = root.join("src/essai.ts");
+        let program = || node_program(&root, &root, &entry);
+        // Un reste d'une ancienne compilation, au chemin plus ressemblant, ne l'emporte pas sur la carte de source.
+        std::fs::create_dir_all(root.join("dist/src")).unwrap();
+        std::fs::write(root.join("dist/src/essai.js"), "").unwrap();
+        assert_eq!(program(), Ok(root.join("dist/essai.js")));
+        std::fs::write(root.join("faute"), "").unwrap();
+        assert!(program().unwrap_err().contains("error"));
+        let script = root.join("dist/essai.js");
+        assert_eq!(node_program(&root, &root, &script), Ok(script.clone()));
+        std::fs::remove_file(root.join("faute")).unwrap();
+        std::fs::write(root.join("tout/essai.js"), "").unwrap();
+        assert!(program().unwrap_err().contains("carte de source"));
+        // Sans dossier de sortie, Node retire lui-même les types.
+        std::fs::write(root.join("tsconfig.json"), r#"{"compilerOptions":{}}"#).unwrap();
+        assert_eq!(program(), Ok(entry.clone()));
+    }
+
+    #[test]
+    fn a_nest_service_starts_the_application() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let api = root.join("api");
+        std::fs::create_dir_all(api.join("src")).unwrap();
+        std::fs::write(api.join("package.json"), "{}").unwrap();
+        std::fs::write(api.join("nest-cli.json"), r#"{"sourceRoot":"src"}"#).unwrap();
+        let file = |name: &str, text: &str| {
+            let path = api.join(name);
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let main = file("src/main.ts", "NestFactory.create(AppModule)");
+        let service = file("src/chats.service.ts", "@Injectable()");
+        let worker = file("src/worker.ts", "NestFactory.createMicroservice(M)");
+        let seed = file("seed.ts", "");
+        assert_eq!(node_entry(root, Some(&service)), Some(main.clone()));
+        assert_eq!(node_entry(root, Some(&worker)), Some(worker));
+        assert_eq!(node_entry(root, Some(&seed)), Some(seed));
+        assert_eq!(node_entry(&api, None), Some(main));
+    }
+
+    /// Du TypeScript compilé (énumération, propriété de constructeur) : tout se lit dans le `.ts`, jamais dans le `.js`.
+    #[test]
+    fn compiled_typescript_is_debugged_in_its_source() {
+        let Ok((node, script)) = node_adapter() else {
+            return;
+        };
+        let (_dir, root) = typescript_project(r#"{"compilerOptions":{"outDir":"dist"}}"#);
+        let source = root.join("src/essai.ts");
+        let program = node_program(&root, &root, &source).unwrap();
+        let (session, mut events) = Session::spawn_with(&node, &[&script], &root).unwrap();
+        let ask = |command: &str, arguments: Value| {
+            block_on(async_timeout(session.request(command, arguments)))
+                .unwrap_or_else(|| panic!("{command} sans réponse"))
+                .unwrap_or_else(|_| panic!("{command} annulé"))
+                .unwrap_or_else(|e| panic!("{command} : {e}"))
+        };
+        let mut until = |wanted: fn(&Event) -> bool| loop {
+            let event = block_on(async_timeout(events.next())).flatten();
+            let event = event.expect("un événement");
+            assert!(wanted(&event) || event != Event::Closed, "fini trop tôt");
+            if wanted(&event) {
+                break;
+            }
+        };
+        let top = || {
+            let stack = ask("stackTrace", json!({"threadId": 1, "levels": 10}));
+            let frame = &stack["stackFrames"][0];
+            let shown = Path::new(frame["source"]["path"].as_str().unwrap());
+            assert_eq!(shown, source);
+            (
+                frame["name"].as_str().unwrap().to_owned(),
+                frame["line"].as_u64().unwrap(),
+            )
+        };
+        let stopped = |event: &Event| matches!(event, Event::Stopped { .. });
+        ask("initialize", json!({"adapterID": "node"}));
+        let launch = session.request("launch", json!({"program": program, "cwd": root}));
+        until(|event| *event == Event::Initialized);
+        // La ligne 19 est vide : son point d'arrêt descend à la suivante qui a du code.
+        let set = ask(
+            "setBreakpoints",
+            json!({"source": {"path": source}, "breakpoints": [{"line": 14}, {"line": 19}]}),
+        );
+        assert_eq!(set["breakpoints"][0]["line"], 14);
+        assert_eq!(set["breakpoints"][1]["line"], 20);
+        ask("configurationDone", json!({}));
+        assert!(block_on(async_timeout(launch)).is_some());
+        until(stopped);
+        assert_eq!(top(), ("(anonyme)".to_owned(), 20));
+        ask("continue", json!({"threadId": 1}));
+        until(stopped);
+        assert_eq!(top(), ("ajoute".to_owned(), 14));
+        let etat = ask(
+            "evaluate",
+            json!({"expression": "Etat.Ouvert", "frameId": 0}),
+        );
+        assert_eq!(etat["result"], "\"ouvert\"");
+        ask("next", json!({"threadId": 1}));
+        until(stopped);
+        assert_eq!(top(), ("ajoute".to_owned(), 15));
+        ask("stepOut", json!({"threadId": 1}));
+        until(stopped);
+        // L'appel est fini : la ligne suivante.
+        assert_eq!(top().1, 21);
+        ask("continue", json!({"threadId": 1}));
+        until(|event| *event == Event::Closed);
+    }
+
+    /// Fermer la session arrête aussi le programme : un serveur garderait son port.
+    #[cfg(unix)]
+    #[test]
+    fn the_program_stops_with_its_session() {
+        let Ok((node, script)) = node_adapter() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::platform::canonical(dir.path()).unwrap();
+        let program = root.join("serveur.js");
+        std::fs::write(
+            &program,
+            "console.log('pid ' + process.pid);\nsetInterval(() => {}, 1000);\n",
+        )
+        .unwrap();
+        let (session, mut events) = Session::spawn_with(&node, &[&script], &root).unwrap();
+        drop(session.request("launch", json!({"program": program, "cwd": root})));
+        let pid = loop {
+            match block_on(async_timeout(events.next())).flatten() {
+                Some(Event::Initialized) => {
+                    drop(session.request("configurationDone", json!({})));
+                }
+                Some(Event::Output(text)) => {
+                    if let Some(pid) = text.trim().strip_prefix("pid ") {
+                        break pid.to_owned();
+                    }
+                }
+                Some(_) => {}
+                None => panic!("le programme n'a pas démarré"),
+            }
+        };
+        drop(session);
+        let alive = || {
+            crate::platform::command("kill")
+                .args(["-0", &pid])
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        };
+        for _ in 0..100 {
+            if !alive() {
+                return;
+            }
+            thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("le programme tourne encore");
     }
 
     /// Un vrai programme Java sous l'adaptateur (`javac` + JDWP) : arrêt sur une ligne, pile, variables, pas, fin.
