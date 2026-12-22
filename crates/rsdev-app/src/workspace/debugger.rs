@@ -326,6 +326,10 @@ impl Workspace {
 
     /// Lance la configuration de `launch.json` choisie, sinon compile et lance le programme du projet, sous le débogueur.
     pub(crate) fn start_debugging(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // À l'arrêt, le raccourci continue, comme F5 dans VS Code ; relancer demande d'arrêter d'abord.
+        if self.debugger.thread.is_some() {
+            return self.resume("continue", cx);
+        }
         let Some(root) = self.debuggable_root(cx) else {
             return;
         };
@@ -716,7 +720,7 @@ impl Workspace {
         let button = |id: &'static str, glyph: &'static str, label: &'static str, enabled: bool| {
             Button::new(id)
                 .icon(icon(glyph))
-                .label(label)
+                .label(crate::appearance::keys(label))
                 .xsmall()
                 .ghost()
                 .disabled(!enabled)

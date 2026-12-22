@@ -293,7 +293,8 @@ Insiders, VSCodium, Cursor ou Windsurf, montre ce qui a été trouvé et n'impor
   inférés). Les autres sont nommés sous « Non repris ».
 - **Raccourcis** : les 54 d'origine de VS Code, au choix, et ceux que vous avez changés. Ils passent avant ceux de Kiln. Ceux
   dont la commande n'existe pas ici, ou qui dépendent d'une condition, sont nommés. « Revenir aux raccourcis de Kiln » remet
-  les siens ; ceux de VS Code disparaissent tout à fait au lancement suivant. Les bulles d'aide citent toujours ceux de Kiln.
+  les siens ; ceux de VS Code disparaissent tout à fait au lancement suivant. Les bulles d'aide, les boutons et les messages
+  citent vos raccourcis ; si une commande n'en a plus, ils n'en citent aucun.
 - **Extraits** : ajoutés aux vôtres, sans remplacer un préfixe déjà pris.
 - **Dans un projet**, rien à importer : `.vscode/tasks.json` et `.vscode/*.code-snippets` sont lus sur place. Une tâche qui en
   appelle d'autres (`dependsOn`), demande une valeur (`${input:…}`) ou vient d'une extension n'est pas proposée.
@@ -754,7 +755,7 @@ approuvé.
 |---|---|
 | ⌘F8 | Poser ou retirer un point d'arrêt (ligne soulignée) |
 | ⇧⌘F8 | Donner une condition au point d'arrêt |
-| ⇧⌘D | Compiler et déboguer, ou déboguer le test ouvert |
+| ⇧⌘D | Compiler et déboguer, ou déboguer le test ouvert ; à l'arrêt, continuer |
 | F9 / F8 / F7 / ⇧F8 | Continuer, pas, entrer, sortir |
 | ⌘F2 | Arrêter |
 

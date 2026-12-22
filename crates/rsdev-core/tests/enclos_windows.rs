@@ -279,7 +279,8 @@ fn stopped(beat: &Path) -> bool {
 fn nothing_survives_the_relay_or_kiln() {
     let beating = "$n=0; while($true){ $n++; [IO.File]::WriteAllText(\"$pwd\\pouls\", \"$n\"); Start-Sleep -Milliseconds 200 }";
     let wait = |beat: &Path| {
-        let limit = Instant::now() + Duration::from_secs(20);
+        // Large : sur un PC chargé, PowerShell met longtemps à démarrer.
+        let limit = Instant::now() + Duration::from_secs(60);
         while !beat.exists() {
             assert!(Instant::now() < limit, "l'agent n'a pas démarré");
             std::thread::sleep(Duration::from_millis(100));

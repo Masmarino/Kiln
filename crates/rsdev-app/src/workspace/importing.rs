@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use rsdev_core::{settings, snippets, vscode};
+use rsdev_core::{platform, settings, snippets, vscode};
 
 use super::{viewers::Viewer, *};
 use crate::import_view::{ImportEvent, ImportView};
@@ -35,6 +35,8 @@ pub fn bind_shortcuts(shortcuts: &std::collections::BTreeMap<String, String>, cx
     cx.bind_keys(bindings);
     // Les menus montrent la combinaison liée au moment où ils sont posés.
     cx.set_menus(menus());
+    cite_shortcuts(shortcuts);
+    cx.refresh_windows();
 }
 
 /// Ce que « Chercher partout » écrit à côté d'une commande, une fois des raccourcis repris.
@@ -44,26 +46,42 @@ pub(super) fn label(
     original: &'static str,
 ) -> SharedString {
     let name = action.name().rsplit("::").next().unwrap_or_default();
+    let written = |keys: &str| platform::written_keys(&vscode::glyphs(keys), MAC);
     if let Some((keys, _)) = shortcuts.iter().find(|(_, a)| *a == name) {
-        return vscode::glyphs(keys).into();
+        return written(keys).into();
     }
     // Celui d'origine a pu être donné à une autre commande.
-    let signs = |text: &str| {
-        // Hors du Mac, ⌘ est la touche Ctrl.
-        let text = if MAC {
-            text.to_owned()
-        } else {
-            text.replace('⌘', "⌃")
-        };
-        let mut signs: Vec<char> = text.chars().collect();
-        signs.sort_unstable();
-        signs
-    };
-    let wanted = signs(original);
+    let original = platform::shortcut_label(original, MAC);
+    let wanted = platform::same_keys(&original);
     let taken = shortcuts
         .keys()
-        .any(|keys| signs(&vscode::glyphs(keys)) == wanted);
-    if taken { "" } else { original }.into()
+        .any(|keys| platform::same_keys(&written(keys)) == wanted);
+    if taken { String::new() } else { original }.into()
+}
+
+/// Les combinaisons que citent les bulles, les boutons et les messages, quand l'utilisateur les a changées.
+fn cite_shortcuts(shortcuts: &std::collections::BTreeMap<String, String>) {
+    // Celles-ci n'ont pas de ligne dans « Chercher partout ».
+    let others: [(&str, &str, Box<dyn Action>); 5] = [
+        ("Chercher partout", "⇧⌘A", Box::new(SearchEverywhere)),
+        ("Continuer", "F9", Box::new(Resume)),
+        ("Pas", "F8", Box::new(StepOver)),
+        ("Entrer", "F7", Box::new(StepInto)),
+        ("Sortir", "⇧F8", Box::new(StepOut)),
+    ];
+    let own = (super::chrome::commands().into_iter().chain(others))
+        .filter(|(_, keys, _)| !keys.is_empty())
+        .filter_map(|(name, keys, action)| {
+            let mut shown = label(shortcuts, &*action, keys);
+            // À l'arrêt, « Déboguer » continue aussi : c'est la touche qui reste quand F9 est pris.
+            if shown.is_empty() && action.name() == Resume.name() {
+                shown = label(shortcuts, &StartDebug, "⇧⌘D");
+            }
+            (shown != platform::shortcut_label(keys, MAC))
+                .then(|| (platform::same_keys(keys), (name.to_owned(), shown.into())))
+        })
+        .collect();
+    crate::appearance::set_own_keys(own);
 }
 
 impl Workspace {
@@ -78,6 +96,8 @@ impl Workspace {
                     this.save_settings(|state| state.shortcuts.clear(), cx);
                     // GPUI ne sait pas retirer un raccourci sans perdre aussi ceux de ses champs de saisie.
                     super::bind_keys(cx);
+                    cite_shortcuts(&this.state.shortcuts);
+                    cx.refresh_windows();
                     this.report(
                         "Raccourcis de Kiln remis ; ceux de VS Code partent au prochain lancement",
                         cx,
@@ -165,17 +185,37 @@ mod tests {
         });
     }
 
+    #[gpui_kit::test]
+    fn tooltips_follow_the_imported_shortcuts(cx: &mut TestAppContext) {
+        use crate::appearance::keys;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            assert_eq!(keys("Continuer (F9)"), "Continuer (F9)");
+            let mut own = preset();
+            own.insert("cmd-k cmd-r".into(), "RunFirst".into());
+            bind_shortcuts(&own, cx);
+            assert_eq!(keys("Continuer (F9)"), "Continuer (F5)");
+            assert!(
+                keys("Lancer (⌘R)").contains("K "),
+                "{}",
+                keys("Lancer (⌘R)")
+            );
+            bind_shortcuts(&BTreeMap::new(), cx);
+            assert_eq!(keys("Continuer (F9)"), "Continuer (F9)");
+        });
+    }
+
     #[test]
     fn labels_follow_the_imported_shortcuts() {
         let shown = |action: &dyn Action, original| label(&preset(), action, original).to_string();
-        let next = if MAC { "⌘D" } else { "⌃D" };
+        let next = if MAC { "⌘D" } else { "Ctrl+D" };
         assert_eq!(shown(&SelectNextOccurrence, "⌃G"), next);
-        assert_eq!(shown(&Save, "⌘S"), if MAC { "⌘S" } else { "⌃S" });
+        assert_eq!(shown(&Save, "⌘S"), if MAC { "⌘S" } else { "Ctrl+S" });
         // ⌘D a changé de commande : la première ne l'affiche plus.
         let only = BTreeMap::from([("cmd-d".to_owned(), "SelectNextOccurrence".to_owned())]);
         if MAC {
             assert_eq!(label(&only, &DuplicateLine, "⌘D"), "");
         }
-        assert_eq!(label(&BTreeMap::new(), &DuplicateLine, "⌘D"), "⌘D");
+        assert_eq!(label(&BTreeMap::new(), &DuplicateLine, "⌘D"), next);
     }
 }

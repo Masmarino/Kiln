@@ -12,7 +12,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rsdev_core::vscode::{self, Import, Shortcut, Source};
 
-use crate::{appearance::keys, widgets::empty_state};
+use crate::widgets::empty_state;
 
 const MAC: bool = cfg!(target_os = "macos");
 
@@ -141,7 +141,7 @@ impl ImportView {
     fn example(shortcuts: &[Shortcut]) -> String {
         const SHOWN: usize = 6;
         let mut text: Vec<String> = (shortcuts.iter().take(SHOWN))
-            .map(|s| keys(&vscode::glyphs(&s.keys)).to_string())
+            .map(|s| rsdev_core::platform::written_keys(&vscode::glyphs(&s.keys), MAC))
             .collect();
         if shortcuts.len() > SHOWN {
             text.push("etc".into());
