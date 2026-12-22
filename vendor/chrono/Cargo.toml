@@ -2,7 +2,7 @@
 name = "chrono"
 version = "0.4.99"
 edition = "2021"
-description = "Coquille : chrono n'est que citée dans le verrou, jamais compilée"
+description = "Coquille : ne lit aucune date (voir src/lib.rs)"
 license = "MIT OR Apache-2.0"
 publish = false
 

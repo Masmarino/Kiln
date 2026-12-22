@@ -1,0 +1,4 @@
+# Kiln n'envoie aucune télémétrie. Compilé en version finale sous Windows, `mxc-sdk` (l'enclos de l'atelier) enverrait sinon
+# des données à Microsoft ; vide, ce chemin l'en empêche. `scripts/package-windows.ps1` le contrôle.
+[env]
+MXC_TELEMETRY_COMPONENT_PATH = { value = "", force = true }

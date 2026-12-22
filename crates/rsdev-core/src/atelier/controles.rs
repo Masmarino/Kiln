@@ -360,6 +360,7 @@ fn commands(root: &Path, ignores: impl Fn(&str) -> bool) -> Vec<Task> {
 
 /// Lance la commande et l'arrête, avec tout son groupe, si Kiln (`$1`) disparaît sans avoir pu le faire. D'abord poliment,
 /// puis de force : un signal reçu pendant un démarrage peut se perdre.
+#[cfg(not(windows))]
 const LEASH: &str = r#"kiln=$1; shift
 (while kill -0 "$kiln" 2>/dev/null; do sleep 1; done
  trap '' TERM; kill -TERM 0; sleep 1; kill -KILL 0) >/dev/null 2>&1 &
@@ -370,6 +371,7 @@ kill "$guard" 2>/dev/null
 exit "$code""#;
 
 /// `launch` (un programme et ses arguments), tenu par le processus `keeper`.
+#[cfg(not(windows))]
 fn leashed(label: &str, keeper: u32, launch: Vec<String>) -> Task {
     let mut args = vec!["-c".to_owned(), LEASH.to_owned(), "kiln".to_owned()];
     args.push(keeper.to_string());
@@ -417,6 +419,22 @@ async fn run_all(
     runs
 }
 
+/// Le programme à lancer pour `name`, s'il est installé.
+#[cfg(not(windows))]
+fn program(name: &str, _: &Path) -> Option<std::path::PathBuf> {
+    (name.contains('/') || super::outils::on_path(name).is_some()).then(|| name.into())
+}
+
+/// Windows ne cherche que des `.exe`, et `gradlew` y est un `.bat`.
+#[cfg(windows)]
+fn program(name: &str, dir: &Path) -> Option<std::path::PathBuf> {
+    match name {
+        "./gradlew" => Some(dir.join("gradlew.bat")).filter(|p| p.is_file()),
+        "python3" => super::outils::on_path(crate::platform::PYTHON),
+        _ => super::outils::on_path(name),
+    }
+}
+
 /// Lance `task` dans l'enclos de la copie, sans rien de l'agent : ni son programme, ni son jeton.
 async fn run(
     copy: &Workcopy,
@@ -425,24 +443,35 @@ async fn run(
     patience: Duration,
 ) -> (Outcome, Vec<String>) {
     let name = task.program.as_str();
-    if !name.contains('/') && super::outils::on_path(name).is_none() {
+    let Some(program) = program(name, &copy.dir) else {
         return (Outcome::Missing(name.to_owned()), Vec::new());
-    }
+    };
     // Les outils de test qui surveillent les fichiers sans fin s'en abstiennent quand `CI` est là.
     let env = BTreeMap::from([("CI".to_owned(), "1".to_owned())]);
     let launch = match copy
         .enclosure(Vec::new())
-        .launch(Path::new(name), &task.args, &env)
+        .launch(&program, &task.args, &env)
     {
         Ok(launch) => launch,
         Err(why) => return (Outcome::Blocked(why), Vec::new()),
     };
     // Rien de secret dans cet environnement : il peut passer par les arguments.
-    let mut args = vec!["/usr/bin/env".to_owned()];
-    args.extend((launch.env.iter()).map(|(k, v)| format!("{k}={v}")));
-    args.push(launch.program.to_string_lossy().into_owned());
-    args.extend(launch.args);
-    let enclosed = leashed(&task.label, std::process::id(), args);
+    let (first, rest) = launch.inline();
+    let first = first.to_string_lossy().into_owned();
+    #[cfg(not(windows))]
+    let enclosed = leashed(
+        &task.label,
+        std::process::id(),
+        [vec![first], rest].concat(),
+    );
+    // Sous Windows, le relais de l'enclos veille déjà sur Kiln.
+    #[cfg(windows)]
+    let enclosed = Task {
+        label: task.label.clone(),
+        program: first,
+        args: rest,
+        dir: None,
+    };
     let (running, mut lines) = match task::run(&enclosed, &copy.dir) {
         Ok(started) => started,
         Err(error) => return (Outcome::Blocked(error.to_string()), Vec::new()),

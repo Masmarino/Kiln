@@ -51,8 +51,9 @@ fn installed(dir: &Path) -> bool {
 }
 
 pub(super) fn on_path(name: &str) -> Option<PathBuf> {
+    let names = crate::platform::file_names(name);
     std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|dir| dir.join(name))
+        .flat_map(|dir| names.iter().map(move |n| dir.join(n)).collect::<Vec<_>>())
         .find(|p| p.is_file())
 }
 
@@ -145,7 +146,7 @@ pub fn agent() -> Result<Agent, Vec<Missing>> {
     }
     let node = on_path("node").filter(|p| ask_version(p) >= Some(NODE));
     // Le vrai fichier, derrière le lien de `~/.local/bin`, pour en ouvrir le dossier à l'agent.
-    let claude = on_path("claude").and_then(|p| p.canonicalize().ok());
+    let claude = on_path("claude").and_then(|p| crate::platform::canonical(&p).ok());
     let found = claude.as_deref().and_then(ask_version);
     let dir = adapter_dir().ok().filter(|d| installed(d));
     let token = token();
