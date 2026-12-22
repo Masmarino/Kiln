@@ -292,6 +292,10 @@ actions!(
 );
 
 const CONTEXT: &str = "RSDev";
+/// Ce qui précède, dans le menu « Lancer… », le nom d'une configuration de `launch.json`.
+const LAUNCH: &str = "Déboguer : ";
+/// Ce qui y fait oublier la configuration choisie.
+const OPEN_FILE: &str = "Déboguer le fichier ouvert";
 
 const MAC: bool = cfg!(target_os = "macos");
 
@@ -819,6 +823,8 @@ pub struct Workspace {
     runner: Entity<Runner>,
     /// La dernière commande choisie : ⌘R la relance.
     last_task: Option<rsdev_core::task::Task>,
+    /// La configuration de `launch.json` choisie, qui passe alors avant elle.
+    last_launch: Option<String>,
     /// Les fichiers fermés, le dernier à la fin.
     closed: Vec<PathBuf>,
     /// Le commit sur lequel créer la branche qu'on nomme.
@@ -1053,6 +1059,7 @@ impl Workspace {
             palette: None,
             runner,
             last_task: None,
+            last_launch: None,
             closed: Vec::new(),
             branch_from: None,
             cloning: None,
@@ -1690,7 +1697,14 @@ impl Workspace {
                 PaletteEvent::Connect(url) => this.connect_postgres(url.clone(), window, cx),
                 PaletteEvent::Run(label) => {
                     this.focus_editor(window, cx);
-                    this.run_named(Some(label), cx);
+                    if label == OPEN_FILE {
+                        this.last_launch = None;
+                        this.start_debugging(window, cx);
+                    } else if let Some(name) = label.strip_prefix(LAUNCH) {
+                        this.debug_launch(name.to_owned(), window, cx);
+                    } else {
+                        this.run_named(Some(label), cx);
+                    }
                 }
                 PaletteEvent::Chosen(key) => {
                     this.focus_editor(window, cx);
@@ -1786,6 +1800,7 @@ impl Workspace {
             return;
         }
         self.last_task = Some(task.clone());
+        self.last_launch = None;
         self.run_task(task, cx);
     }
 
@@ -1814,8 +1829,29 @@ impl Workspace {
         }
     }
 
+    /// Ce que montre le menu « Lancer… » : la configuration ou la commande choisie, sinon la première du projet.
+    pub(super) fn run_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.last_launch.is_some() {
+            self.start_debugging(window, cx);
+        } else {
+            self.run_named(None, cx);
+        }
+    }
+
     pub(super) fn choose_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let labels: Vec<String> = self.all_tasks(cx).into_iter().map(|t| t.label).collect();
+        let launches = (self.root.as_deref()).map_or(Ok(Vec::new()), rsdev_core::vscode::launches);
+        // Un fichier illisible ne prive pas des autres commandes.
+        let launches = launches.unwrap_or_else(|error| {
+            self.report(error, cx);
+            Vec::new()
+        });
+        let mut labels: Vec<String> = (launches.iter())
+            .map(|name| format!("{LAUNCH}{name}"))
+            .collect();
+        if self.last_launch.is_some() {
+            labels.push(OPEN_FILE.into());
+        }
+        labels.extend(self.all_tasks(cx).into_iter().map(|t| t.label));
         if labels.is_empty() {
             return self.report("Aucune commande détectée dans ce projet", cx);
         }
@@ -1891,7 +1927,7 @@ impl Workspace {
             .on_action(cx.listener(|this, _: &FindText, window, cx| {
                 this.open_palette(Mode::Text, window, cx)
             }))
-            .on_action(cx.listener(|this, _: &RunFirst, _, cx| this.run_named(None, cx)))
+            .on_action(cx.listener(|this, _: &RunFirst, window, cx| this.run_last(window, cx)))
             .on_action(cx.listener(|this, _: &ChooseTask, window, cx| this.choose_task(window, cx)))
             .on_action(cx.listener(|this, _: &TogglePanel, _, cx| {
                 this.panel = match this.panel {

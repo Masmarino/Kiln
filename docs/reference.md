@@ -297,7 +297,7 @@ Insiders, VSCodium, Cursor ou Windsurf, montre ce qui a été trouvé et n'impor
 - **Extraits** : ajoutés aux vôtres, sans remplacer un préfixe déjà pris.
 - **Dans un projet**, rien à importer : `.vscode/tasks.json` et `.vscode/*.code-snippets` sont lus sur place. Une tâche qui en
   appelle d'autres (`dependsOn`), demande une valeur (`${input:…}`) ou vient d'une extension n'est pas proposée.
-- Les configurations de lancement (`launch.json`) et les profils de VS Code ne sont pas lus.
+- Les configurations de `.vscode/launch.json` sont lues sur place aussi (voir [Débogueur](#débogueur)). Les profils ne le sont pas.
 
 ### Confiance par projet
 
@@ -721,6 +721,18 @@ Chromium, Edge ou Brave (`RSDEV_CHROME` en impose un).
   Limites : un seul onglet, ni « workers » ni pages incrustées d'un autre site ; Next et Nuxt ne sont pas reconnus ; Firefox
   et Safari non plus.
 
+Les configurations de `.vscode/launch.json` sont en tête du menu « Lancer… » (⌃⌥R). Celle que vous choisissez devient ce que
+relancent ⌘R et ⇧⌘D ; « Déboguer le fichier ouvert » l'oublie. Comme tout ce qui exécute le projet, elles demandent un projet
+approuvé.
+- Kiln lance les types `chrome`, `msedge` et `node`, avec leurs arguments, leurs variables d'environnement et leur
+  `preLaunchTask` : une tâche de `tasks.json`, `npm: <script>`, `tsc: build - <fichier>` ou `${defaultBuildTask}`.
+- Pour une page, il attend que quelque chose réponde à `url`. Si le serveur annonce un autre port, il ouvre celui-là et le dit.
+  Si un serveur y répond déjà, il s'en sert sans lancer la tâche.
+- Arrêter le débogage arrête aussi la tâche lancée d'abord. Le navigateur est celui que Kiln trouve, avec son profil à part.
+- Ce qu'il ne sait pas suivre est refusé, avec la raison : s'attacher à un programme déjà lancé, `envFile`, `postDebugTask`,
+  un autre `runtimeExecutable` que Node, une question (`${input:…}`), les autres types. Les groupes (`compounds`) ne sont pas
+  proposés.
+
 | Raccourci | Fonction |
 |---|---|
 | ⌘F8 | Poser ou retirer un point d'arrêt (ligne soulignée) |
@@ -961,7 +973,6 @@ les paquets Linux (`scripts/build-linux.sh`) et ceux de Windows (`target/windows
 
 - [ ] Essayer les limites des serveurs autres que `rust-analyzer` sur un très gros projet Java ou Angular, où elles pourraient compter.
 - [ ] Essayer « Économe sur batterie » sur un portable débranché.
-- [ ] Lire les configurations de lancement de VS Code (`launch.json`).
 - [ ] Dev Containers et WSL distant ; synchroniser les réglages d'une machine à l'autre.
 - [ ] Comparer Kiln à un autre éditeur sur la même machine et le même projet.
 

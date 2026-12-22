@@ -735,7 +735,10 @@ impl Palette {
             Mode::Branches | Mode::Merge | Mode::Rebase => {
                 Some(icon("git-branch").into_any_element())
             }
-            Mode::Run => Some(icon("play").into_any_element()),
+            Mode::Run => {
+                let debug = row.title.starts_with("Déboguer");
+                Some(icon(if debug { "bug" } else { "play" }).into_any_element())
+            }
             Mode::Connect => Some(icon("database").into_any_element()),
             Mode::History => Some(icon("clock-arrow-left").into_any_element()),
             _ => None,

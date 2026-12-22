@@ -3,6 +3,8 @@
 //!
 //! Rien n'est écrit chez VS Code. Ce que Kiln ne sait pas reprendre est dit, pas ignoré.
 
+mod launch;
+
 use std::{
     collections::BTreeMap,
     fs,
@@ -621,7 +623,9 @@ pub fn add_snippets(
     Ok(added)
 }
 
-// — Tâches du projet —
+// — Tâches et lancements du projet —
+
+pub use launch::{launch, launches};
 
 /// Les tâches de `.vscode/tasks.json` que Kiln sait lancer. Comme les autres, elles demandent un projet approuvé.
 pub fn tasks(root: &Path) -> Vec<Task> {
@@ -633,15 +637,20 @@ pub fn tasks(root: &Path) -> Vec<Task> {
         .collect()
 }
 
-/// `None` quand la tâche en appelle d'autres ou emploie une variable que Kiln ne connaît pas : la lancer à moitié tromperait.
-fn task(root: &Path, file: &Json, item: &Json) -> Option<Task> {
-    let system = if cfg!(target_os = "macos") {
+/// La clé des réglages propres à ce système dans les fichiers de VS Code.
+fn system() -> &'static str {
+    if cfg!(target_os = "macos") {
         "osx"
     } else if cfg!(windows) {
         "windows"
     } else {
         "linux"
-    };
+    }
+}
+
+/// `None` quand la tâche en appelle d'autres ou emploie une variable que Kiln ne connaît pas : la lancer à moitié tromperait.
+fn task(root: &Path, file: &Json, item: &Json) -> Option<Task> {
+    let system = system();
     // Le système d'abord, puis la tâche, puis le fichier.
     let get = |name: &str| {
         [
@@ -663,7 +672,7 @@ fn task(root: &Path, file: &Json, item: &Json) -> Option<Task> {
     };
     let options = get("options").cloned().unwrap_or_default();
     let dir = match options["cwd"].as_str() {
-        Some(dir) => root.join(resolve(dir, root)?),
+        Some(dir) => root.join(resolve(dir, root, None)?),
         None => root.to_owned(),
     };
     let kind = item["type"]
@@ -684,13 +693,13 @@ fn task(root: &Path, file: &Json, item: &Json) -> Option<Task> {
             dir,
         });
     } else if kind == "shell" || kind == "process" {
-        let command = resolve(own("command").and_then(word)?.as_str(), root)?;
+        let command = resolve(own("command").and_then(word)?.as_str(), root, None)?;
         let args = own("args")
             .and_then(Json::as_array)
             .cloned()
             .unwrap_or_default();
         let args: Vec<String> = (args.iter())
-            .map(|a| resolve(&word(a)?, root))
+            .map(|a| resolve(&word(a)?, root, None))
             .collect::<Option<_>>()?;
         let label = item["label"].as_str().or(item["taskName"].as_str());
         let label = label.map_or_else(|| command.clone(), str::to_owned);
@@ -716,7 +725,7 @@ fn task(root: &Path, file: &Json, item: &Json) -> Option<Task> {
     };
     let env = options["env"].as_object().into_iter().flatten();
     let env: Vec<String> = env
-        .map(|(name, value)| Some(format!("{name}={}", resolve(value.as_str()?, root)?)))
+        .map(|(name, value)| Some(format!("{name}={}", resolve(value.as_str()?, root, None)?)))
         .collect::<Option<_>>()?;
     if !env.is_empty() {
         // Windows n'a pas `env` : sans ses variables, la tâche ne ferait pas ce qu'elle dit.
@@ -744,8 +753,9 @@ fn quoted(text: &str) -> String {
     }
 }
 
-/// Remplace les variables que Kiln connaît ; `None` s'il en reste.
-fn resolve(text: &str, root: &Path) -> Option<String> {
+/// Remplace les variables que Kiln connaît ; `None` s'il en reste. Celles du fichier ouvert demandent `active`.
+fn resolve(text: &str, root: &Path, active: Option<&Path>) -> Option<String> {
+    let relative = |path: &Path| path.strip_prefix(root).unwrap_or(path).to_path_buf();
     let mut out = String::new();
     let mut rest = text;
     while let Some(start) = rest.find("${") {
@@ -755,6 +765,12 @@ fn resolve(text: &str, root: &Path) -> Option<String> {
             "workspaceFolder" | "workspaceRoot" | "cwd" => out.push_str(root.to_str()?),
             "workspaceFolderBasename" => out.push_str(root.file_name()?.to_str()?),
             "pathSeparator" | "/" => out.push(std::path::MAIN_SEPARATOR),
+            "file" => out.push_str(active?.to_str()?),
+            "relativeFile" => out.push_str(relative(active?).to_str()?),
+            "fileDirname" => out.push_str(active?.parent()?.to_str()?),
+            "relativeFileDirname" => out.push_str(relative(active?.parent()?).to_str()?),
+            "fileBasename" => out.push_str(active?.file_name()?.to_str()?),
+            "fileBasenameNoExtension" => out.push_str(active?.file_stem()?.to_str()?),
             "userHome" => out.push_str(crate::platform::home()?.to_str()?),
             name => out.push_str(&std::env::var(name.strip_prefix("env:")?).unwrap_or_default()),
         }

@@ -502,17 +502,24 @@ fn find_browser() -> Option<PathBuf> {
     })
 }
 
-/// La demande de lancement d'une application web : son serveur de développement, puis le navigateur, avec un profil à elle,
-/// loin de celui de tous les jours. Il est gardé d'une fois sur l'autre, pour rester connecté à l'application.
+/// La demande de lancement d'une application web : son serveur de développement, puis le navigateur.
 pub fn web_launch(project: &Path) -> Result<Value, String> {
-    use std::hash::{DefaultHasher, Hash as _, Hasher as _};
     let script = web_script(project).ok_or("aucun script npm ne sert cette application")?;
+    let mut request = browser_request(project)?;
+    request["script"] = script.into();
+    Ok(request)
+}
+
+/// Le navigateur pour `project`, avec un profil à lui, loin de celui de tous les jours. Il est gardé d'une fois sur l'autre,
+/// pour rester connecté à l'application.
+pub(crate) fn browser_request(project: &Path) -> Result<Value, String> {
+    use std::hash::{DefaultHasher, Hash as _, Hasher as _};
     let browser = find_browser().ok_or("Chrome introuvable (ni Chromium, ni Edge)")?;
     let mut hasher = DefaultHasher::new();
     project.hash(&mut hasher);
     let profile =
         crate::platform::private_data_dir("chrome")?.join(format!("{:x}", hasher.finish()));
-    Ok(json!({"browser": browser, "profile": profile, "script": script, "cwd": project}))
+    Ok(json!({"browser": browser, "profile": profile, "cwd": project}))
 }
 
 const JAVA_ADAPTER: &str = include_str!("../assets/java-dap.py");
@@ -1134,10 +1141,96 @@ mod tests {
         until(|event| *event == Event::Closed);
     }
 
+    /// La tâche d'une configuration finit avant que son programme, qu'elle fabrique ici, soit lancé.
+    #[test]
+    fn a_configuration_runs_its_task_first() {
+        let (Ok((node, script)), Some(_)) = (node_adapter(), crate::lsp::find_program("npm"))
+        else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::platform::canonical(dir.path()).unwrap();
+        std::fs::create_dir(root.join(".vscode")).unwrap();
+        let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+        write(
+            "package.json",
+            r#"{"scripts":{"build":"node fabrique.js"}}"#,
+        );
+        write(
+            "fabrique.js",
+            "require('fs').writeFileSync('fait.js', 'console.log(process.env.SALUT, process.argv[2])')",
+        );
+        write("casse.js", "process.exit(3)");
+        write(
+            ".vscode/tasks.json",
+            r#"{"tasks": [{"label": "casse", "type": "process", "command": "node", "args": ["casse.js"]}]}"#,
+        );
+        write(
+            ".vscode/launch.json",
+            r#"{"configurations": [
+                {"name": "va", "type": "node", "request": "launch", "program": "fait.js",
+                 "args": ["Mina"], "env": {"SALUT": "Bonjour"}, "preLaunchTask": "npm: build"},
+                {"name": "casse", "type": "node", "request": "launch", "program": "fait.js",
+                 "preLaunchTask": "casse"}]}"#,
+        );
+        let open = |name: &str| {
+            let (cwd, request) = crate::vscode::launch(&root, name, None).unwrap();
+            let (session, events) = Session::spawn_with(&node, &[&script], &cwd).unwrap();
+            let answer = session.request("launch", request);
+            (session, events, answer)
+        };
+        let (session, mut events, _answer) = open("va");
+        let mut output = String::new();
+        loop {
+            match block_on(async_timeout(events.next())).flatten() {
+                Some(Event::Initialized) => drop(session.request("configurationDone", json!({}))),
+                Some(Event::Output(text)) => output.push_str(&text),
+                Some(Event::Exited(code)) => {
+                    assert_eq!(code, 0);
+                    break;
+                }
+                other => assert!(
+                    matches!(other, Some(Event::Continued)),
+                    "{other:?} : {output}"
+                ),
+            }
+        }
+        assert!(output.contains("Bonjour Mina"), "{output}");
+        let (_session, _events, answer) = open("casse");
+        let error = block_on(async_timeout(answer))
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            error.contains("« casse »") && error.contains('3'),
+            "{error}"
+        );
+    }
+
     /// Le même programme dans une page, servie par un script npm, dans un Chrome sans fenêtre : arrêt dans le `.ts` au premier
     /// chargement, `this`, retour à la page, et plus de serveur une fois la session fermée.
     #[test]
     fn a_page_is_debugged_in_its_source() {
+        debug_page(|root| json!({"script": "dev", "cwd": root}));
+    }
+
+    /// Par une configuration de `launch.json`, dont le port n'est plus celui du serveur.
+    #[test]
+    fn a_page_is_debugged_from_launch_json() {
+        debug_page(|root| {
+            std::fs::create_dir(root.join(".vscode")).unwrap();
+            std::fs::write(
+                root.join(".vscode/launch.json"),
+                r#"{"configurations": [{"name": "page", "type": "chrome", "request": "launch",
+                    "url": "http://127.0.0.1:9/", "preLaunchTask": "npm: dev"}]}"#,
+            )
+            .unwrap();
+            crate::vscode::launch(root, "page", None).unwrap().1
+        });
+    }
+
+    /// `request` dit comment lancer l'application de `root`.
+    fn debug_page(request: impl Fn(&Path) -> Value) {
         let (Ok((node, script)), Some(browser), Some(_)) = (
             node_adapter(),
             find_browser(),
@@ -1184,11 +1277,11 @@ mod tests {
             assert!(event != Event::Closed, "fini trop tôt : {said}");
         };
         ask("initialize", json!({"adapterID": "chrome"}));
-        drop(session.request(
-            "launch",
-            json!({"browser": browser, "profile": profile.path(), "script": "dev", "cwd": root,
-                "options": ["--headless=new"]}),
-        ));
+        let mut request = request(&root);
+        request["browser"] = json!(browser);
+        request["profile"] = json!(profile.path());
+        request["options"] = json!(["--headless=new"]);
+        drop(session.request("launch", request));
         let said = until(|event| *event == Event::Initialized);
         ask(
             "setBreakpoints",

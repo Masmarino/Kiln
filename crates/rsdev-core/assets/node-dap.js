@@ -7,6 +7,7 @@
 'use strict';
 const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
+const { connect } = require('node:net');
 const { basename, delimiter, dirname, isAbsolute, relative, resolve: join } = require('node:path');
 const { pathToFileURL, fileURLToPath } = require('node:url');
 
@@ -96,10 +97,19 @@ function finish(code) {
 }
 
 async function launch(request) {
-  const { program, cwd, args = [] } = request.arguments;
+  const { program, cwd, args = [], options = [], env = {}, before } = request.arguments;
   directory = cwd || directory;
-  child = spawn(process.execPath, ['--inspect-brk=0', program, ...args], {
-    cwd: cwd || process.cwd(), stdio: ['ignore', 'pipe', 'pipe'],
+  if (before) {
+    try { await runBefore(before); } catch (error) {
+      respond(request, {}, String(error.message ?? error));
+      return stopAll();
+    }
+  }
+  const variables = { ...process.env, ...env };
+  // `null` retire une variable.
+  for (const name in env) if (env[name] === null) delete variables[name];
+  child = spawn(process.execPath, ['--inspect-brk=0', ...options, program, ...args], {
+    cwd: cwd || process.cwd(), env: variables, stdio: ['ignore', 'pipe', 'pipe'],
   });
   child.stdout.on('data', (data) => output(data.toString()));
   // « close » et non « exit » : il vient après la dernière lecture de la sortie, qui sinon se perd.
@@ -154,11 +164,11 @@ function attach(url) {
 /// Lance le serveur de développement, puis Chrome sur un onglet vide. L'application n'y est ouverte qu'une fois les points
 /// d'arrêt posés.
 async function launchBrowser(request) {
-  const { browser: program, profile, script, cwd, options = [] } = request.arguments;
+  const { browser: program, profile, script, url, before, cwd, options = [] } = request.arguments;
   inBrowser = started = true;
   directory = fs.realpathSync(cwd);
   try {
-    address = await startServer(script);
+    address = url ? await openSite(url, before) : await startServer(script);
     browser = spawn(program, [
       '--remote-debugging-pipe', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check',
       '--disable-background-networking', '--disable-component-update', '--disable-sync',
@@ -198,20 +208,104 @@ async function launchBrowser(request) {
   }
 }
 
+function spawnServer(program, args, cwd) {
+  return spawn(program, args, {
+    cwd,
+    // Son propre groupe, pour l'arrêter avec tout ce qu'il a lancé.
+    detached: process.platform !== 'win32',
+    windowsHide: true,
+    // Entrée laissée ouverte : Vite s'arrête quand elle se ferme.
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env, PATH: dirname(process.execPath) + delimiter + process.env.PATH, NO_COLOR: '1', BROWSER: 'none' },
+  });
+}
+
+/// Lance la tâche qu'une configuration demande d'abord. `ended` se résout quand elle finit bien ; `onText` reçoit ce qu'elle dit.
+function startTask({ label, program, args, cwd }, onText = () => {}) {
+  server = spawnServer(program, args, cwd);
+  for (const category of ['stdout', 'stderr']) {
+    server[category].on('data', (data) => {
+      output(data.toString(), category);
+      onText(data.toString().replace(/\x1b\[[0-9;]*m/g, ''));
+    });
+  }
+  return new Promise((resolve, reject) => {
+    server.on('error', reject);
+    server.on('close', (code) => {
+      server = null;
+      if (code === 0) resolve();
+      else reject(new Error(`la tâche « ${label} » s'est arrêtée avec le code ${code}`));
+    });
+  });
+}
+
+/// Une tâche de fond est prête quand elle l'écrit ; les autres, quand elles ont fini.
+async function runBefore(task) {
+  if (!task.background) return startTask(task);
+  if (!task.ready) throw new Error(`rien ne dit quand la tâche de fond « ${task.label} » est prête (il lui faut un « endsPattern »)`);
+  const pattern = new RegExp(task.ready);
+  let said = '';
+  let announce;
+  const ready = new Promise((resolve) => { announce = resolve; });
+  await Promise.race([ready, startTask(task, (text) => { if (pattern.test(said += text)) announce(); })]);
+}
+
+function answers(url) {
+  const { hostname, port, protocol } = new URL(url);
+  return new Promise((resolve) => {
+    const probe = connect({ host: hostname.replace(/^\[|\]$/g, ''), port: port || (protocol === 'https:' ? 443 : 80) });
+    const end = (found) => { probe.destroy(); resolve(found); };
+    probe.once('connect', () => end(true));
+    probe.once('error', () => end(false));
+    probe.setTimeout(2000, () => end(false));
+  });
+}
+
+/// L'adresse locale qu'un serveur dit servir, dans ce qu'il a écrit.
+function announced(said) {
+  return /(?:(?:local|running|listening|started|ready|open).*?|^\s*)(https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):\d+[^\s'"]*)(?=\s)/im.exec(said)?.[1].replace(/0\.0\.0\.0|\[::\]/, 'localhost');
+}
+
+/// Attend que quelque chose réponde à `url`, une fois lancée la tâche qui la sert.
+async function openSite(url, task) {
+  if (await answers(url)) {
+    if (task) output(`Un serveur répond déjà à ${url} : Kiln s'en sert, sans lancer « ${task.label} ».\n`);
+    return url;
+  }
+  if (!task) throw new Error(`rien ne répond à ${url} : lancez d'abord le serveur, ou donnez une « preLaunchTask » à cette configuration`);
+  let failure;
+  let ended = false;
+  let said = '';
+  let other = 0; // depuis quand une autre adresse est annoncée
+  startTask(task, (text) => { said += text; }).then(() => { ended = true; }, (error) => { failure = error; });
+  for (const start = Date.now(); Date.now() - start < 120000;) {
+    // Avant de demander si l'on répond : une tâche finie ne servira plus rien.
+    const over = ended;
+    if (failure) throw failure;
+    if (await answers(url)) return url;
+    // Le port du script a changé sans que `launch.json` suive : la page est là où le serveur le dit.
+    const found = announced(said);
+    if (found && new URL(found).port !== new URL(url).port) {
+      other ||= Date.now();
+      if (Date.now() - other > 1000 && await answers(found)) {
+        const { origin } = new URL(found);
+        const { pathname, search, hash } = new URL(url);
+        output(`\n« ${task.label} » sert ${origin}, et non ${new URL(url).origin} : Kiln ouvre la première adresse. Corrigez l'« url » de launch.json.\n`);
+        return origin + pathname + search + hash;
+      }
+    }
+    if (over) throw new Error(`la tâche « ${task.label} » est finie, et rien ne répond à ${url}`);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  throw new Error(`rien ne répond à ${url} au bout de deux minutes`);
+}
+
 /// Lance `npm run <script>` et attend l'adresse qu'il annonce.
 function startServer(script) {
   return new Promise((resolve, reject) => {
     const windows = process.platform === 'win32';
-    // npm est un script `.cmd` sous Windows, qui demande un shell ; `script` est l'un des noms que Kiln cherche.
-    server = spawn(windows ? `npm run --silent ${script}` : 'npm', windows ? [] : ['run', '--silent', script], {
-      cwd: directory,
-      shell: windows,
-      // Son propre groupe, pour l'arrêter avec tout ce qu'il a lancé.
-      detached: !windows,
-      // Entrée laissée ouverte : Vite s'arrête quand elle se ferme.
-      stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, PATH: dirname(process.execPath) + delimiter + process.env.PATH, NO_COLOR: '1', BROWSER: 'none' },
-    });
+    // npm est un script `.cmd` sous Windows, qui demande un interpréteur ; `script` est l'un des noms que Kiln cherche.
+    server = spawnServer(...(windows ? ['cmd', ['/D', '/C', `npm run --silent ${script}`]] : ['npm', ['run', '--silent', script]]), directory);
     let said = '';
     const slow = setTimeout(() => reject(new Error(`« npm run ${script} » n'a annoncé aucune adresse en deux minutes`)), 120000);
     const listen = (category) => (data) => {
@@ -222,12 +316,11 @@ function startServer(script) {
       // Angular et `react-scripts` nomment le port déjà pris, Vite l'adresse de celui qui tourne pour ce projet.
       const port = /port (\d+) is already in use|already running on port (\d+)/i.exec(said)?.slice(1).find(Boolean);
       const busy = port ? `http://localhost:${port}/` : /another \w+ dev process for this project at (https?:\/\/\S+)/i.exec(said)?.[1];
-      const found = busy
-        ?? /(?:(?:local|running|listening|started|ready|open).*?|^\s*)(https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):\d+[^\s'"]*)(?=\s)/im.exec(said)?.[1];
+      const found = busy ?? announced(said);
       if (!found) return;
       if (busy) output(`\nUn serveur tourne déjà à l'adresse ${busy} : Kiln s'en sert.\n`);
       clearTimeout(slow);
-      address = found.replace(/0\.0\.0\.0|\[::\]/, 'localhost');
+      address = found;
       resolve(address);
     };
     server.stdout.on('data', listen('stdout'));
