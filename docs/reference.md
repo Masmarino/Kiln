@@ -328,6 +328,9 @@ panneau.
   changé sur vos fichiers. À savoir :
   - Le bash de Git n'y démarre pas (Git 2.56) : l'agent emploie PowerShell, et les crochets et scripts en shell échouent.
   - L'agent peut lire votre registre, donc vos variables d'environnement enregistrées dans Windows : n'y laissez pas de jeton.
+- **Sous Linux** : essayé avec le vrai Claude Code sur Ubuntu 26.04 dans WSL, face à un faux serveur ; pas encore avec un vrai
+  compte, ni sur une autre distribution. Celles qui interdisent les espaces de noms aux programmes ordinaires (AppArmor)
+  bloquent `bubblewrap`, et Kiln le dit.
 - **Ce qui reste ouvert** : le réseau. L'agent joint Internet et, sauf sous Windows, les serveurs de votre poste, dont une base
   sur `localhost`.
 - Le projet doit être approuvé, et l'envoi de son code à Anthropic accepté, une fois par projet.
@@ -891,7 +894,7 @@ les paquets Linux (`scripts/build-linux.sh`) et ceux de Windows (`target/windows
 - [ ] Installer depuis l'image sur un Mac vierge : outils d'Apple, Homebrew, rustup, Node et JDK n'ont jamais été
       installés par l'assistant (ils étaient déjà là), l'Instant Client d'Oracle jamais téléchargé.
 - [ ] Vérifier la mise à jour de bout en bout : installer la 0.1.3 puis passer à la 0.2.0 depuis l'application.
-- [ ] Essayer l'atelier sous Linux avec le vrai Claude Code, sur une vraie machine (essayé avec un faux agent, en conteneur).
+- [ ] Essayer l'atelier sur un Linux installé à même la machine, avec un vrai compte (essayé dans WSL, face à un faux serveur).
 
 ### Windows et Linux
 
