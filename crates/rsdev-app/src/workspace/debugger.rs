@@ -271,14 +271,19 @@ impl Workspace {
         if !self.allowed("le débogueur", cx) {
             return self.report_untrusted(cx);
         }
-        // Rust par `lldb-dap` ; sinon Node, Python, Java ou Go, pour le fichier ouvert ou le point d'entrée du projet.
+        // Rust par `lldb-dap` ; sinon une application web, Node, Python, Java ou Go, pour le fichier ouvert ou le point
+        // d'entrée du projet.
         let active = self.active_path();
         // Un fichier Rust ouvert vise son projet Cargo, où qu'il soit sous la racine.
         let cargo = rsdev_core::task::cargo_project(&root, active.as_deref());
         let rust_file = active
             .as_ref()
             .is_some_and(|p| p.extension().is_some_and(|e| e == "rs"));
-        let script = if (rust_file && cargo.is_some()) || root.join("Cargo.toml").is_file() {
+        // Une application web peut vivre dans un dépôt Rust : sa source ouverte la désigne.
+        let web_file = active.is_some() && debug::web_entry(&root, active.as_deref()).is_some();
+        let script = if (rust_file && cargo.is_some())
+            || (root.join("Cargo.toml").is_file() && !web_file)
+        {
             None
         } else {
             match debug::detect(&root, active.as_deref()) {
@@ -286,7 +291,7 @@ impl Workspace {
                 None if cargo.is_some() => None,
                 None => {
                     return self.report(
-                        "Le débogueur demande un projet Cargo, ou un fichier Node, Python, Java ou Go",
+                        "Le débogueur demande un projet Cargo, une application web, ou un fichier Node, Python, Java ou Go",
                         cx,
                     );
                 }
@@ -313,7 +318,13 @@ impl Workspace {
         let directory = root.clone();
         let prepare = cx.background_spawn(async move {
             if let Some((target, mut entry)) = script {
+                let mut launch = None;
                 let (program, args) = match target {
+                    debug::Target::Web => {
+                        launch = Some(debug::web_launch(&directory)?);
+                        let (node, adapter) = debug::node_adapter()?;
+                        (node, vec![adapter])
+                    }
                     debug::Target::Python => {
                         let (python, adapter) = debug::python_adapter(&directory)?;
                         (python, vec![adapter])
@@ -330,10 +341,16 @@ impl Workspace {
                     debug::Target::Go => {
                         let dlv = rsdev_core::lsp::find_program("dlv").ok_or("dlv introuvable")?;
                         rsdev_core::lsp::find_program("go").ok_or("go introuvable")?;
+                        // Delve compile là puis exécute : un dossier privé, et un nom par instance de Kiln.
+                        let output = rsdev_core::platform::private_data_dir("debogage")?
+                            .join(format!("go-{}", std::process::id()));
+                        launch = Some(json!({"mode": "debug", "program": entry, "cwd": directory,
+                            "output": output}));
                         (dlv, Vec::new())
                     }
                 };
-                return Ok::<_, String>((program, args, entry, Vec::new(), target.id()));
+                let launch = launch.unwrap_or_else(|| json!({"program": entry, "cwd": directory}));
+                return Ok::<_, String>((program, args, launch, target.id()));
             }
             let adapter = debug::find_adapter().ok_or("lldb-dap introuvable")?;
             let program = debug::build(&directory)?;
@@ -342,22 +359,21 @@ impl Workspace {
             commands.push(
                 "settings set target.process.thread.step-avoid-regexp ^<?(std|core|alloc)::".into(),
             );
-            Ok((adapter, Vec::new(), program, commands, "lldb-dap"))
+            let launch = json!({"program": program, "cwd": directory, "initCommands": commands});
+            Ok((adapter, Vec::new(), launch, "lldb-dap"))
         });
         self.debugger.task = Some(cx.spawn_in(window, async move |this, cx| {
-            let prepared = prepare
-                .await
-                .and_then(|(adapter, args, program, commands, id)| {
-                    let args: Vec<&Path> = args.iter().map(PathBuf::as_path).collect();
-                    let (session, events) = if id == "go" {
-                        Session::spawn_dlv(&adapter, &root)
-                    } else {
-                        Session::spawn_with(&adapter, &args, &root)
-                    }
-                    .map_err(|e| format!("{id} : {e}"))?;
-                    Ok((session, events, program, commands, id))
-                });
-            let (session, mut events, program, commands, adapter_id) = match prepared {
+            let prepared = prepare.await.and_then(|(adapter, args, launch, id)| {
+                let args: Vec<&Path> = args.iter().map(PathBuf::as_path).collect();
+                let (session, events) = if id == "go" {
+                    Session::spawn_dlv(&adapter, &root)
+                } else {
+                    Session::spawn_with(&adapter, &args, &root)
+                }
+                .map_err(|e| format!("{id} : {e}"))?;
+                Ok((session, events, launch, id))
+            });
+            let (session, mut events, launch, adapter_id) = match prepared {
                 Ok(prepared) => prepared,
                 Err(error) => {
                     this.update(cx, |this, cx| {
@@ -385,19 +401,8 @@ impl Workspace {
             {
                 return;
             }
-            // Delve compile là puis exécute : un dossier privé, et un nom par instance de Kiln.
-            let go_output = rsdev_core::platform::private_data_dir("debogage")
-                .map(|dir| dir.join(format!("go-{}", std::process::id())));
-            let Ok(go_output) = go_output else { return };
             // La réponse n'arrive qu'une fois les points d'arrêt posés : ne pas l'attendre ici.
-            let launch = session.request(
-                "launch",
-                match adapter_id {
-                    "go" => json!({"mode": "debug", "program": program, "cwd": root,
-                    "output": go_output}),
-                    _ => json!({"program": program, "cwd": root, "initCommands": commands}),
-                },
-            );
+            let launch = session.request("launch", launch);
             let report = this.clone();
             cx.spawn(async move |cx| {
                 if let Ok(Err(error)) = launch.await {

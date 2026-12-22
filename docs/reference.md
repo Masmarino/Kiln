@@ -708,6 +708,19 @@ service. `sourceMap` doit y être activé, comme dans un projet neuf ; avec Webp
 (`users_service_1.UsersService` pour un import) ; dans un paquet voisin d'un monorepo, un point d'arrêt sur du code exécuté
 dès le chargement peut être manqué.
 
+Pour une application web (Angular, Vite, ou Webpack par `react-scripts` et `@vue/cli-service`) : depuis un fichier de `src`,
+⇧⌘D lance son serveur de développement (le script npm `dev`, `start` ou `serve`), puis l'ouvre dans Chrome, ou à défaut
+Chromium, Edge ou Brave (`RSDEV_CHROME` en impose un).
+- Points d'arrêt, pile, `this`, variables et pas à pas se lisent dans vos sources, dès le premier chargement, et suivent les
+  rechargements. La console et les erreurs de la page arrivent dans le panneau.
+- Chrome a un profil à part, un par projet, gardé dans le dossier `chrome` des données de Kiln : il ne voit ni vos sessions ni
+  vos extensions. Aucun port de débogage n'est ouvert.
+- Arrêter le débogage, ou fermer l'onglet, arrête aussi Chrome et le serveur. Si le port du serveur est déjà pris, Kiln se
+  sert de celui qui y répond, et ne l'arrête pas.
+- Essayé avec Angular 22, Vite 8 (seul, ou pour React 19, Vue 3 et Svelte 5), `react-scripts` 5 et `@vue/cli-service` 5.
+  Limites : un seul onglet, ni « workers » ni pages incrustées d'un autre site ; Next et Nuxt ne sont pas reconnus ; Firefox
+  et Safari non plus.
+
 | Raccourci | Fonction |
 |---|---|
 | ⌘F8 | Poser ou retirer un point d'arrêt (ligne soulignée) |
