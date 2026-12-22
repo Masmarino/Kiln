@@ -4,7 +4,7 @@ Kiln, by SkollN : un IDE écrit en Rust avec [GPUI](https://www.gpui.rs), pour m
 TypeScript et JavaScript (Angular, React, Vue, Svelte, NestJS), Java, Kotlin, Go, Python, C, C++ et Swift ; Git,
 débogueur, bases de données, services, Docker, Kubernetes, GitHub et audit de sécurité dans la même fenêtre.
 
-Version 0.2.0, publiée ; le développement continue. Voir « Ce qui reste à faire ».
+Version 0.3.0, publiée ; le développement continue. Voir « Ce qui reste à faire ».
 
 | Système | État |
 | --- | --- |
@@ -53,11 +53,11 @@ Des paquets x64, pour Debian et Ubuntu (`.deb`) et pour Fedora et proches (`.rpm
 Ubuntu 22.04 ou plus récent) et un pilote Vulkan.
 
 ```bash
-sudo apt install ./kiln_0.2.0_amd64.deb
+sudo apt install ./kiln_0.3.0_amd64.deb
 ```
 
 ```bash
-sudo dnf install ./kiln-0.2.0-1.x86_64.rpm
+sudo dnf install ./kiln-0.3.0-1.x86_64.rpm
 ```
 
 Pour les construire : `scripts/build-linux.sh` depuis le Mac (dans Docker), `scripts/package-linux.sh` sur une machine
@@ -948,7 +948,7 @@ les paquets Linux (`scripts/build-linux.sh`) et ceux de Windows (`target/windows
 - [ ] Sauvegarder la clé privée des mises à jour (dans le trousseau du Mac).
 - [ ] Installer depuis l'image sur un Mac vierge : outils d'Apple, Homebrew, rustup, Node et JDK n'ont jamais été
       installés par l'assistant (ils étaient déjà là), l'Instant Client d'Oracle jamais téléchargé.
-- [ ] Vérifier la mise à jour de bout en bout : installer la 0.1.3 puis passer à la 0.2.0 depuis l'application.
+- [ ] Vérifier la mise à jour de bout en bout : installer la 0.2.0 puis passer à la 0.3.0 depuis l'application.
 - [ ] Essayer l'atelier sur un Linux installé à même la machine, avec un vrai compte (essayé dans WSL, face à un faux serveur).
 
 ### Windows et Linux
@@ -984,7 +984,7 @@ les paquets Linux (`scripts/build-linux.sh`) et ceux de Windows (`target/windows
 - [ ] Kubernetes sur un vrai cluster ; création et fusion de pull requests sur un vrai dépôt.
 - [ ] SSH vers un serveur distant (mot de passe, `ProxyJump`) ; SQL Server avec TLS.
 - [ ] Diagramme des relations avec MySQL, SQL Server et Oracle ; schémas JSON lus par `https://`.
-- [ ] pytest, Vitest hors d'Angular, Jest, Mocha, Maven et Gradle (un seul test) ; couverture Vitest et Jest.
+- [ ] pytest, Vitest hors d'Angular, Mocha, Maven et Gradle (lancer un seul test) ; couverture Vitest et Jest.
 - [ ] Biome, Ruff et Black, couverts par de faux outils.
 
 ### Contre les griefs des IDE
