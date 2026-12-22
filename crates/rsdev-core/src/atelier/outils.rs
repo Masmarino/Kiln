@@ -57,6 +57,17 @@ pub(super) fn on_path(name: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// Le vrai programme : sous Windows, npm pose un `claude.cmd`, que l'adaptateur ne sait pas lancer.
+fn native(found: PathBuf) -> PathBuf {
+    let real = found
+        .with_file_name("node_modules")
+        .join("@anthropic-ai/claude-code/bin/claude.exe");
+    match found.extension() {
+        Some(kind) if kind.eq_ignore_ascii_case("cmd") && real.is_file() => real,
+        _ => found,
+    }
+}
+
 /// Le premier numéro de version d'un texte (« v26.10.0 », « 2.1.353 (Claude Code) »).
 fn version(text: &str) -> Option<[u32; 3]> {
     let start = text.find(|c: char| c.is_ascii_digit())?;
@@ -146,7 +157,10 @@ pub fn agent() -> Result<Agent, Vec<Missing>> {
     }
     let node = on_path("node").filter(|p| ask_version(p) >= Some(NODE));
     // Le vrai fichier, derrière le lien de `~/.local/bin`, pour en ouvrir le dossier à l'agent.
-    let claude = on_path("claude").and_then(|p| crate::platform::canonical(&p).ok());
+    let claude = on_path("claude")
+        // Son installeur pour Windows ne touche pas au `PATH`.
+        .or_else(|| crate::lsp::find_program("claude"))
+        .and_then(|p| crate::platform::canonical(&native(p)).ok());
     let found = claude.as_deref().and_then(ask_version);
     let dir = adapter_dir().ok().filter(|d| installed(d));
     let token = token();
@@ -183,6 +197,15 @@ pub fn agent() -> Result<Agent, Vec<Missing>> {
             // Enfermé, il ne peut ni se mettre à jour ni rendre compte d'autre chose que de la tâche.
             ("DISABLE_AUTOUPDATER".to_owned(), "1".to_owned()),
             ("DISABLE_TELEMETRY".to_owned(), "1".to_owned()),
+            // Propres à Windows, où l'atelier lui retire Bash. Son lanceur, qui garde en vie les commandes de fond, rend dans
+            // l'enclos le code 5 pour toutes : l'agent les croirait en échec.
+            #[cfg(windows)]
+            ("CLAUDE_CODE_USE_POWERSHELL_TOOL".to_owned(), "1".to_owned()),
+            #[cfg(windows)]
+            (
+                "CLAUDE_CODE_DISABLE_WINDOWS_SHELL_LAUNCHER".to_owned(),
+                "1".to_owned(),
+            ),
         ]),
         read: read.into_iter().flatten().collect(),
     })
@@ -201,6 +224,21 @@ mod tests {
         assert!(version("2.1.99") < Some(CLAUDE) && version("2.2.0") > Some(CLAUDE));
         // Un programme absent ou muet n'est jamais assez récent.
         assert!(None < Some(NODE));
+    }
+
+    #[test]
+    fn the_program_behind_the_npm_command_is_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let command = dir.path().join("claude.cmd");
+        assert_eq!(native(command.clone()), command);
+        let bin = dir
+            .path()
+            .join("node_modules/@anthropic-ai/claude-code/bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(bin.join("claude.exe"), "").unwrap();
+        assert_eq!(native(command), bin.join("claude.exe"));
+        let direct = dir.path().join("claude.exe");
+        assert_eq!(native(direct.clone()), direct);
     }
 
     #[test]
