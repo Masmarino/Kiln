@@ -10,7 +10,7 @@ débogueur, bases de données, services, Docker, Kubernetes, GitHub et audit de 
 et seul ce que vous reprenez arrive dans votre code. Sous Windows, il
 demande Windows 11 24H2 ou plus récent, à jour.
 
-Vous venez de VS Code ? Kiln reprend vos réglages, raccourcis et extraits, et lit les tâches de vos projets.
+Vous venez de VS Code ? Kiln reprend vos réglages, raccourcis et extraits, et lit les tâches et les configurations de lancement de vos projets.
 
 | Système | État |
 | --- | --- |

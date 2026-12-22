@@ -66,6 +66,9 @@ impl Debugger {
     }
 }
 
+/// De quoi ouvrir une session : l'adaptateur, ses arguments, la demande de lancement, le nom de l'adaptateur et le dossier.
+type Prepared = (PathBuf, Vec<PathBuf>, Value, &'static str, PathBuf);
+
 /// Les lignes à pastille rouge dans la marge d'un onglet, relues à chaque image par l'éditeur.
 #[derive(Default)]
 pub(super) struct BreakpointGutter {
@@ -259,7 +262,18 @@ impl Workspace {
         ));
     }
 
-    /// Compile puis lance le programme sous le débogueur.
+    /// Lance une configuration de `launch.json`, que ▶ et ⇧⌘D reprendront ensuite.
+    pub(super) fn debug_launch(
+        &mut self,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.last_launch = Some(name);
+        self.start_debugging(window, cx);
+    }
+
+    /// Lance la configuration de `launch.json` choisie, sinon compile et lance le programme du projet, sous le débogueur.
     pub(crate) fn start_debugging(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.debugger.session.is_some() {
             return self.report("Un débogage est déjà en cours", cx);
@@ -270,6 +284,16 @@ impl Workspace {
         self.refresh_trust(cx);
         if !self.allowed("le débogueur", cx) {
             return self.report_untrusted(cx);
+        }
+        if let Some(name) = self.last_launch.clone() {
+            let active = self.active_path();
+            return self.debug_with("Préparation…", window, cx, move || {
+                let (directory, launch) =
+                    rsdev_core::vscode::launch(&root, &name, active.as_deref())
+                        .map_err(|e| format!("« {name} » : {e}"))?;
+                let (node, adapter) = debug::node_adapter()?;
+                Ok((node, vec![adapter], launch, "node", directory))
+            });
         }
         // Rust par `lldb-dap` ; sinon une application web, Node, Python, Java ou Go, pour le fichier ouvert ou le point
         // d'entrée du projet.
@@ -304,19 +328,8 @@ impl Workspace {
             (None, Some(dir)) => dir,
             (None, None) => root,
         };
-        if !self.save_all(cx) {
-            return;
-        }
-        let epoch = self.debugger.epoch + 1;
-        self.debugger = Debugger {
-            state: "Compilation…".into(),
-            epoch,
-            ..Debugger::default()
-        };
-        self.panel = Some(Panel::Debug);
-        cx.notify();
-        let directory = root.clone();
-        let prepare = cx.background_spawn(async move {
+        let directory = root;
+        self.debug_with("Compilation…", window, cx, move || {
             if let Some((target, mut entry)) = script {
                 let mut launch = None;
                 let (program, args) = match target {
@@ -350,7 +363,7 @@ impl Workspace {
                     }
                 };
                 let launch = launch.unwrap_or_else(|| json!({"program": entry, "cwd": directory}));
-                return Ok::<_, String>((program, args, launch, target.id()));
+                return Ok((program, args, launch, target.id(), directory));
             }
             let adapter = debug::find_adapter().ok_or("lldb-dap introuvable")?;
             let program = debug::build(&directory)?;
@@ -360,10 +373,32 @@ impl Workspace {
                 "settings set target.process.thread.step-avoid-regexp ^<?(std|core|alloc)::".into(),
             );
             let launch = json!({"program": program, "cwd": directory, "initCommands": commands});
-            Ok((adapter, Vec::new(), launch, "lldb-dap"))
+            Ok((adapter, Vec::new(), launch, "lldb-dap", directory))
         });
+    }
+
+    /// Enregistre tout, prépare la session hors de l'interface, puis la suit jusqu'à sa fin.
+    fn debug_with(
+        &mut self,
+        state: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        prepare: impl FnOnce() -> Result<Prepared, String> + Send + 'static,
+    ) {
+        if !self.save_all(cx) {
+            return;
+        }
+        let epoch = self.debugger.epoch + 1;
+        self.debugger = Debugger {
+            state: state.into(),
+            epoch,
+            ..Debugger::default()
+        };
+        self.panel = Some(Panel::Debug);
+        cx.notify();
+        let prepare = cx.background_spawn(async move { prepare() });
         self.debugger.task = Some(cx.spawn_in(window, async move |this, cx| {
-            let prepared = prepare.await.and_then(|(adapter, args, launch, id)| {
+            let prepared = prepare.await.and_then(|(adapter, args, launch, id, root)| {
                 let args: Vec<&Path> = args.iter().map(PathBuf::as_path).collect();
                 let (session, events) = if id == "go" {
                     Session::spawn_dlv(&adapter, &root)

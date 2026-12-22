@@ -64,9 +64,10 @@ impl Workspace {
         });
         // Ce que ▶ lancera, écrit devant lui ; un clic sur le nom en choisit une autre.
         let chosen = self
-            .last_task
-            .as_ref()
-            .map_or_else(|| "Lancer…".to_owned(), |task| task.label.clone());
+            .last_launch
+            .clone()
+            .or_else(|| self.last_task.as_ref().map(|task| task.label.clone()))
+            .unwrap_or_else(|| "Lancer…".to_owned());
         let run = h_flex()
             .h(px(28.))
             .pl_1()
@@ -99,7 +100,7 @@ impl Workspace {
             .child(
                 tool("run", "play", "Lancer (⌘R)")
                     .text_color(cx.theme().success)
-                    .on_click(cx.listener(|this, _, _, cx| this.run_named(None, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.run_last(window, cx))),
             )
             .child(
                 tool("debug", "bug", "Déboguer (⇧⌘D)")
