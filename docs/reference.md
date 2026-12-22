@@ -638,9 +638,11 @@ interrogé. Les méta-schémas `json-schema.org` sont ignorés. Suit le
   schéma local (JSON, YAML) et une erreur TOML ; la lecture par `https://` n'a pas été essayée.
 - **Un seul test** (⌃⇧R, ou ⇧⌘A « Lancer le test sous le curseur ») : Rust dans le panneau Tests, et dans le panneau
   Exécution avec l'outil du projet : Python (`pytest` si le projet l'utilise, sinon `unittest`), Go (`go test -run`),
-  JavaScript et TypeScript (Vitest, Jest, Mocha d'après `package.json`, sinon `node --test`), Java (Maven
-  `-Dtest=Classe#méthode` ou Gradle `--tests`). Le test est celui qui contient le curseur, ou le plus proche au-dessus.
-  Essayé à l'écran avec `node --test` (un test sur deux lancé) et avec de vrais `unittest` et `go test` ; pytest, Vitest,
+  JavaScript et TypeScript (Vitest, Jest, `react-scripts`, Mocha d'après `package.json`, `ng test` dans un projet Angular qui emploie
+  Vitest, sinon `node --test`), Java (Maven
+  `-Dtest=Classe#méthode` ou Gradle `--tests`). Le test est celui qui contient le curseur, ou le plus proche au-dessus ;
+  un test répété (`it.each`) ne se lance pas seul.
+  Essayé à l'écran avec `node --test` (un test sur deux lancé) et avec de vrais `unittest`, `go test` et `ng test` ; pytest, Vitest seul,
   Jest, Mocha, Maven et Gradle ne sont vérifiés que par des tests de la commande générée.
 - **GitHub** (bouton dans la barre de gauche, ou ⇧⌘A « Pull requests et issues GitHub ») : les pull requests et les
   issues ouvertes du dépôt, lues avec la CLI `gh` (installée et connectée par `gh auth login`). Pour chaque pull
@@ -721,6 +723,21 @@ Chromium, Edge ou Brave (`RSDEV_CHROME` en impose un).
   Limites : un seul onglet, ni « workers » ni pages incrustées d'un autre site ; Next et Nuxt ne sont pas reconnus ; Firefox
   et Safari non plus.
 
+Pour un test Vitest, Jest ou Mocha (`.test.`, `.spec.` ou dossier `__tests__`) : ⇧⌘D, ou « Déboguer le test sous le curseur »
+(⇧⌘A), débogue le test qui contient le curseur, ou tout le fichier s'il n'y en a pas au-dessus ou s'il est répété (`it.each`).
+- L'outil est celui de `package.json`, avec sa configuration ; dans un projet Angular qui emploie Vitest, `ng test` ; avec
+  `react-scripts`, son propre Jest. Les tests de bout en bout de NestJS (`.e2e-spec.ts`) prennent la configuration que leur
+  donne le script `test:e2e`.
+- Si Vitest fait tourner le test dans un navigateur, Kiln s'arrête dans la page : Chrome, Edge ou Chromium seulement.
+- Points d'arrêt, variables et pas à pas dans le test comme dans le code testé, en TypeScript aussi. Le bilan de l'outil
+  arrive dans le panneau.
+- La couverture est coupée, et les délais aussi, sauf celui qu'un test fixe lui-même : rester à l'arrêt ne fait pas échouer
+  le test.
+- Le port de débogage est choisi libre à chaque fois, et n'est ouvert qu'à cette machine : plusieurs projets se déboguent en
+  même temps.
+- Essayé avec Vitest 3 et 5, Angular 22, Jest 30 (`ts-jest` et Babel), `react-scripts` 5, Mocha 12 (JavaScript, et TypeScript
+  par `tsx`), et dans Chrome par Playwright. WebdriverIO n'a pas été essayé.
+
 Les configurations de `.vscode/launch.json` sont en tête du menu « Lancer… » (⌃⌥R). Celle que vous choisissez devient ce que
 relancent ⌘R et ⇧⌘D ; « Déboguer le fichier ouvert » l'oublie. Comme tout ce qui exécute le projet, elles demandent un projet
 approuvé.
@@ -737,7 +754,7 @@ approuvé.
 |---|---|
 | ⌘F8 | Poser ou retirer un point d'arrêt (ligne soulignée) |
 | ⇧⌘F8 | Donner une condition au point d'arrêt |
-| ⇧⌘D | Compiler et déboguer |
+| ⇧⌘D | Compiler et déboguer, ou déboguer le test ouvert |
 | F9 / F8 / F7 / ⇧F8 | Continuer, pas, entrer, sortir |
 | ⌘F2 | Arrêter |
 
@@ -966,7 +983,7 @@ les paquets Linux (`scripts/build-linux.sh`) et ceux de Windows (`target/windows
 - [ ] Kubernetes sur un vrai cluster ; création et fusion de pull requests sur un vrai dépôt.
 - [ ] SSH vers un serveur distant (mot de passe, `ProxyJump`) ; SQL Server avec TLS.
 - [ ] Diagramme des relations avec MySQL, SQL Server et Oracle ; schémas JSON lus par `https://`.
-- [ ] pytest, Vitest, Jest, Mocha, Maven et Gradle (un seul test) ; couverture Vitest et Jest.
+- [ ] pytest, Vitest hors d'Angular, Jest, Mocha, Maven et Gradle (un seul test) ; couverture Vitest et Jest.
 - [ ] Biome, Ruff et Black, couverts par de faux outils.
 
 ### Contre les griefs des IDE

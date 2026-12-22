@@ -125,6 +125,7 @@ const COMMANDS: &[(&str, &str, &str, &str)] = &[
     ("editor.debug.action.toggleBreakpoint", "ToggleBreakpoint", "f9", "f9"),
     ("testing.runAll", "RunTests", "", ""),
     ("testing.runAtCursor", "RunTestAtCursor", "", ""),
+    ("testing.debugAtCursor", "DebugTestAtCursor", "", ""),
     ("markdown.showPreview", "TogglePreview", "cmd-shift-v", "ctrl-shift-v"),
     ("workbench.action.zoomIn", "ZoomIn", "cmd-=", "ctrl-="),
     ("workbench.action.zoomOut", "ZoomOut", "cmd--", "ctrl--"),

@@ -100,6 +100,15 @@ pub(crate) fn node_dependencies(root: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Si ce fichier, relatif à son projet et écrit avec des `/`, est un test JavaScript ou TypeScript.
+pub(crate) fn is_javascript_test(relative: &str) -> bool {
+    let name = relative.rsplit('/').next().unwrap_or_default();
+    name.contains(".test.")
+        || name.contains(".spec.")
+        || name.contains("-spec.")
+        || relative.split('/').any(|part| part == "__tests__")
+}
+
 /// Ce que Node sait faire du fichier JavaScript ou TypeScript ouvert : l'exécuter, et s'il s'agit d'un test, le lancer
 /// avec l'outil du projet (Vitest, Jest ou Mocha d'après `package.json`, sinon `node --test`).
 pub fn javascript_file(root: &Path, path: &Path) -> Vec<Task> {
@@ -114,21 +123,31 @@ pub fn javascript_file(root: &Path, path: &Path) -> Vec<Task> {
     if !matches!(extension, "js" | "mjs" | "cjs" | "ts" | "mts" | "cts") {
         return Vec::new();
     }
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or_default();
-    let is_test = name.contains(".test.")
-        || name.contains(".spec.")
-        || relative.split('/').any(|part| part == "__tests__");
+    let is_test = is_javascript_test(&crate::platform::slashed(Path::new(&relative)));
     let mut tasks = vec![Task::new("node", &[&relative])];
     if is_test {
         let dependencies = node_dependencies(root);
         let has = |name: &str| dependencies.iter().any(|d| d == name);
-        tasks.push(if has("vitest") {
+        let angular = has("vitest")
+            .then(|| crate::testing::angular_project(root, &relative))
+            .flatten();
+        tasks.push(if let Some(project) = angular {
+            let args = crate::testing::angular_arguments(project, &relative, None);
+            let mut all = vec!["ng"];
+            all.extend(args.iter().map(String::as_str));
+            Task::new("npx", &all)
+        } else if has("vitest") {
             Task::new("npx", &["vitest", "run", &relative])
+        } else if has("react-scripts") {
+            Task::new(
+                "npx",
+                &["react-scripts", "test", "--watchAll=false", &relative],
+            )
         } else if has("jest") {
-            Task::new("npx", &["jest", &relative])
+            let config = crate::testing::jest_config(root, &relative);
+            let mut args = vec!["jest", &relative];
+            args.extend(config.as_deref());
+            Task::new("npx", &args)
         } else if has("mocha") {
             Task::new("npx", &["mocha", &relative])
         } else {
