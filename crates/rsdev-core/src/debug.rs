@@ -1207,6 +1207,117 @@ mod tests {
         );
     }
 
+    /// Un faux Vitest, qui lance comme le vrai un second processus et y ouvre l'inspecteur au port 9229,
+    /// déjà pris ici ou non : l'adaptateur en fait choisir un libre.
+    #[test]
+    fn a_vitest_test_is_debugged_in_its_own_process() {
+        if node_adapter().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::platform::canonical(dir.path()).unwrap();
+        std::fs::create_dir_all(root.join("node_modules/vitest")).unwrap();
+        let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+        write("package.json", r#"{"devDependencies":{"vitest":"5"}}"#);
+        write(
+            "node_modules/vitest/vitest.mjs",
+            "import { spawn } from 'node:child_process';\n\
+             const [, , , file, , title] = process.argv;\n\
+             const code = `require('node:inspector').open(9229, '127.0.0.1', true); require('./${file}')`;\n\
+             spawn(process.execPath, ['-e', code], { stdio: 'inherit' }).on('close', () => {\n\
+               console.log(`bilan de ${title}`);\n\
+               process.exit(1);\n\
+             });\n",
+        );
+        let text = "const test = (titre, corps) => corps();\n\
+                    test('compte', () => {\n  const total = 1 + 2;\n  console.log(total);\n});\n";
+        write("a.test.js", text);
+        let path = root.join("a.test.js");
+        let _taken = std::net::TcpListener::bind("127.0.0.1:9229");
+        let (stops, code, output) = debug_test_file(&root, &path, text, 4, "total");
+        assert_eq!((stops, code), (vec![(4, "3".to_owned())], 1), "{output}");
+        assert!(output.contains("bilan de compte"), "{output}");
+    }
+
+    /// Jest compile en mémoire et nomme ses scripts par leur chemin : un point d'arrêt posé d'après les lignes de la source
+    /// tombe d'abord ailleurs, et ne doit pas arrêter le programme.
+    #[test]
+    fn a_jest_test_stops_only_where_its_source_says() {
+        if node_adapter().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::platform::canonical(dir.path()).unwrap();
+        std::fs::create_dir_all(root.join("node_modules/jest/bin")).unwrap();
+        let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+        write("package.json", r#"{"devDependencies":{"jest":"30"}}"#);
+        // La sixième ligne compilée vient de la première de la source, la septième de la sixième.
+        write(
+            "node_modules/jest/bin/jest.js",
+            r#"const filename = require('path').resolve('a.test.ts');
+const map = Buffer.from(JSON.stringify({ version: 3, sources: ['a.test.ts'], names: [], mappings: ';;;;;AAAA;AAKA' })).toString('base64');
+const code = '\n\n\n\n\nglobalThis.vu = 1;\nglobalThis.vu = 2;\n//# sourceMappingURL=data:application/json;base64,' + map;
+require('vm').compileFunction(code, [], { filename })();
+"#,
+        );
+        let text = "globalThis.vu = 1;\n\n\n\n\nglobalThis.vu = 2;\n";
+        write("a.test.ts", text);
+        let (stops, code, output) =
+            debug_test_file(&root, &root.join("a.test.ts"), text, 6, "globalThis.vu");
+        assert_eq!((stops, code), (vec![(6, "1".to_owned())], 0), "{output}");
+    }
+
+    /// Débogue un fichier de test avec un point d'arrêt : les lignes des arrêts et ce qu'y vaut `expression`, le code de
+    /// sortie et ce que l'outil a écrit.
+    fn debug_test_file(
+        root: &Path,
+        path: &Path,
+        text: &str,
+        line: u64,
+        expression: &str,
+    ) -> (Vec<(u64, String)>, i64, String) {
+        let (node, script) = node_adapter().unwrap();
+        let (cwd, request) = crate::testing::debug_request(root, path, text, line as usize - 1)
+            .unwrap()
+            .unwrap();
+        let (session, mut events) = Session::spawn_with(&node, &[&script], &cwd).unwrap();
+        let ask = |command: &str, arguments: Value| {
+            block_on(async_timeout(session.request(command, arguments)))
+                .unwrap()
+                .unwrap()
+                .unwrap()
+        };
+        let launch = session.request("launch", request);
+        let mut output = String::new();
+        let mut stops = Vec::new();
+        let code = loop {
+            match block_on(async_timeout(events.next())).flatten() {
+                Some(Event::Initialized) => {
+                    ask(
+                        "setBreakpoints",
+                        json!({"source": {"path": path}, "breakpoints": [{"line": line}]}),
+                    );
+                    ask("configurationDone", json!({}));
+                }
+                Some(Event::Stopped { .. }) => {
+                    let stack = ask("stackTrace", json!({"threadId": 1, "levels": 1}));
+                    let value = ask("evaluate", json!({"expression": expression, "frameId": 0}));
+                    stops.push((
+                        stack["stackFrames"][0]["line"].as_u64().unwrap(),
+                        value["result"].as_str().unwrap().to_owned(),
+                    ));
+                    drop(session.request("continue", json!({"threadId": 1})));
+                }
+                Some(Event::Output(text)) => output.push_str(&text),
+                Some(Event::Exited(code)) => break code,
+                Some(Event::Continued) => {}
+                other => panic!("{other:?} : {output}"),
+            }
+        };
+        assert!(block_on(async_timeout(launch)).unwrap().unwrap().is_ok());
+        (stops, code, output)
+    }
+
     /// Le même programme dans une page, servie par un script npm, dans un Chrome sans fenêtre : arrêt dans le `.ts` au premier
     /// chargement, `this`, retour à la page, et plus de serveur une fois la session fermée.
     #[test]

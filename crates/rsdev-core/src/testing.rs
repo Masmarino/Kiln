@@ -169,10 +169,200 @@ fn python_test(lines: &[&str], line: usize) -> Option<(Option<String>, String)> 
     Some((class, name))
 }
 
-/// Le titre du test `it("…")` ou `test("…")` le plus proche au-dessus de la ligne, ou sur elle.
+/// Le projet de `angular.json` dont les tests passent par Vitest et qui contient ce fichier. Vitest seul ne saurait pas les
+/// lancer : c'est `ng test` qui compile les composants et connaît les alias du projet.
+pub(crate) fn angular_project(root: &Path, relative: &str) -> Option<String> {
+    let text = std::fs::read_to_string(root.join("angular.json")).ok()?;
+    let config: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let folder = |project: &serde_json::Value| {
+        project["root"]
+            .as_str()
+            .unwrap_or_default()
+            .trim_matches('/')
+            .to_owned()
+    };
+    config["projects"]
+        .as_object()?
+        .iter()
+        .filter(|(_, project)| {
+            let test = ["architect", "targets"]
+                .iter()
+                .map(|key| &project[*key]["test"])
+                .find(|test| test.is_object());
+            let inside = folder(project);
+            test.is_some_and(|test| {
+                test["builder"]
+                    .as_str()
+                    .is_some_and(|b| b.ends_with(":unit-test"))
+                    && test["options"]["runner"] != "karma"
+            }) && (inside.is_empty() || relative.starts_with(&format!("{inside}/")))
+        })
+        .max_by_key(|(_, project)| folder(project).len())
+        .map(|(name, _)| name.clone())
+}
+
+/// La configuration de Jest qu'un script de `package.json` donne aux tests de bout en bout (`test:e2e` dans un projet NestJS) :
+/// celle du projet ne les connaît pas.
+pub(crate) fn jest_config(root: &Path, relative: &str) -> Option<String> {
+    if !relative.rsplit('/').next()?.contains("e2e") {
+        return None;
+    }
+    let text = std::fs::read_to_string(root.join("package.json")).ok()?;
+    let package: serde_json::Value = serde_json::from_str(&text).ok()?;
+    package["scripts"]
+        .as_object()?
+        .values()
+        .find_map(|script| {
+            let words: Vec<&str> = script.as_str()?.split_whitespace().collect();
+            words.iter().find(|word| word.contains("jest"))?;
+            words.iter().enumerate().find_map(|(i, word)| match *word {
+                "--config" | "-c" => words.get(i + 1).copied(),
+                _ => word.strip_prefix("--config="),
+            })
+        })
+        .map(|config| format!("--config={}", config.trim_matches(['"', '\''])))
+}
+
+/// Les arguments de `ng` qui lancent une fois un fichier de test, ou l'un de ses tests.
+pub(crate) fn angular_arguments(
+    project: String,
+    relative: &str,
+    title: Option<&str>,
+) -> Vec<String> {
+    let mut args = vec![
+        "test".into(),
+        project,
+        "--no-watch".into(),
+        "--no-coverage".into(),
+        format!("--include={relative}"),
+    ];
+    args.extend(title.map(|title| format!("--filter={}", escape_regex(title))));
+    args
+}
+
+/// Ce qu'il faut lancer pour déboguer avec Vitest, Jest ou Mocha le test où se trouve la ligne `line`, ou tout le fichier s'il n'y en a pas :
+/// le dossier du projet, et la demande faite à l'adaptateur de Node. `None` si ce fichier n'est pas un de leurs tests.
+pub fn debug_request(
+    root: &Path,
+    path: &Path,
+    text: &str,
+    line: usize,
+) -> Option<Result<(std::path::PathBuf, serde_json::Value), String>> {
+    let extension = path.extension()?.to_str()?;
+    let project = task::language_project(root, path);
+    let relative = crate::platform::slashed(path.strip_prefix(&project).ok()?);
+    let javascript = ["js", "mjs", "cjs", "ts", "mts", "cts", "jsx", "tsx"];
+    if !javascript.contains(&extension) || !task::is_javascript_test(&relative) {
+        return None;
+    }
+    let dependencies = task::node_dependencies(&project);
+    let runner = ["vitest", "react-scripts", "jest", "mocha"]
+        .into_iter()
+        .find(|name| dependencies.iter().any(|d| d == name))?;
+    let title = javascript_test(&text.lines().collect::<Vec<_>>(), line);
+    // Un paquet d'un monorepo trouve souvent ses outils plus haut.
+    let tool = |name: &str| {
+        project
+            .ancestors()
+            .map(|dir| dir.join("node_modules").join(name))
+            .find(|p| p.is_file())
+            .ok_or_else(|| format!("node_modules/{name} manque : installez les paquets du projet"))
+    };
+    let angular = (runner == "vitest")
+        .then(|| angular_project(&project, &relative))
+        .flatten();
+    let pattern = title.as_deref().map(escape_regex);
+    let ng = angular.is_some();
+    let filter = |option: &str| {
+        pattern
+            .iter()
+            .flat_map(|p| [option.to_owned(), p.clone()])
+            .collect::<Vec<_>>()
+    };
+    // Un seul processus à déboguer, sans couverture, et qui peut rester arrêté aussi longtemps qu'on veut.
+    let (program, args, options) = match (runner, angular) {
+        (_, Some(name)) => {
+            let mut args = angular_arguments(name, &relative, title.as_deref());
+            args.push("--debug".into());
+            (tool("@angular/cli/bin/ng.js"), args, vec![])
+        }
+        ("vitest", None) => {
+            let mut args = vec!["run".to_owned(), relative];
+            args.extend(filter("-t"));
+            args.extend(
+                [
+                    "--no-file-parallelism",
+                    "--coverage.enabled=false",
+                    "--testTimeout=0",
+                    "--hookTimeout=0",
+                ]
+                .map(str::to_owned),
+            );
+            (tool("vitest/vitest.mjs"), args, vec![])
+        }
+        ("jest" | "react-scripts", _) => {
+            let mut args = vec!["--runTestsByPath".to_owned(), relative.clone()];
+            args.extend(filter("-t"));
+            // Jest n'a pas de délai infini : le plus long qu'accepte `setTimeout`.
+            args.extend(
+                [
+                    "--runInBand",
+                    "--coverage=false",
+                    "--testTimeout=2147483647",
+                ]
+                .map(str::to_owned),
+            );
+            if runner == "jest" {
+                args.extend(jest_config(&project, &relative));
+                (tool("jest/bin/jest.js"), args, vec!["--inspect-brk=0"])
+            } else {
+                // Ce qui précède `test` va au processus où `react-scripts` lance Jest.
+                let first = ["--inspect-brk=0", "test", "--watchAll=false"].map(str::to_owned);
+                args.splice(0..0, first);
+                (tool("react-scripts/bin/react-scripts.js"), args, vec![])
+            }
+        }
+        // Mocha donne `--inspect-brk` au processus qu'il lance pour ses tests.
+        _ => {
+            let mut args = ["--inspect-brk=0", "--timeout", "0"]
+                .map(str::to_owned)
+                .to_vec();
+            args.push(relative);
+            args.extend(filter("--grep"));
+            (
+                tool("mocha/bin/mocha.js").or_else(|_| tool("mocha/bin/mocha")),
+                args,
+                vec![],
+            )
+        }
+    };
+    let request = program.map(|program| {
+        serde_json::json!({"test": true, "program": program, "args": args, "options": options, "cwd": project,
+            // Vitest accepte un port, qu'il donne au navigateur où il fait tourner le test.
+            "port": runner == "vitest" && !ng})
+    });
+    Some(request.map(|request| (project, request)))
+}
+
+/// Le titre du test `it("…")` ou `test("…")` le plus proche au-dessus de la ligne, ou sur elle. Aucun pour un test
+/// répété (`it.each`), dont les titres ne sont connus qu'à l'exécution.
 fn javascript_test(lines: &[&str], line: usize) -> Option<String> {
     let last = line.min(lines.len().checked_sub(1)?);
-    (0..=last).rev().find_map(|i| {
+    let start = (0..=last).rev().find(|i| {
+        let l = lines[*i].trim_start();
+        ["it", "test"].iter().any(|k| {
+            l.strip_prefix(k)
+                .is_some_and(|rest| rest.starts_with(['.', '(', ' ']))
+        })
+    })?;
+    if lines[start]
+        .split('(')
+        .next()
+        .is_some_and(|call| call.contains(".each"))
+    {
+        return None;
+    }
+    (0..=start).rev().find_map(|i| {
         let l = lines[i].trim_start();
         let rest = ["it", "test"].iter().find_map(|k| l.strip_prefix(k))?;
         // `it.only(`, `test.skip(`, `it.concurrent(` : un modificateur éventuel avant la parenthèse.
@@ -296,35 +486,53 @@ pub fn single(root: &Path, path: &Path, text: &str, line: usize) -> Option<Task>
             let dependencies = task::node_dependencies(root);
             let has = |name: &str| dependencies.iter().any(|d| d == name);
             let pattern = escape_regex(&title);
-            Some(if has("vitest") {
-                external(
-                    "npx",
-                    vec![
-                        "vitest".into(),
-                        "run".into(),
-                        relative,
-                        "-t".into(),
-                        pattern,
-                    ],
-                )
-            } else if has("jest") {
-                external("npx", vec!["jest".into(), relative, "-t".into(), pattern])
-            } else if has("mocha") {
-                external(
-                    "npx",
-                    vec!["mocha".into(), relative, "--grep".into(), pattern],
-                )
-            } else {
-                external(
-                    "node",
-                    vec![
-                        "--test".into(),
-                        "--test-name-pattern".into(),
-                        pattern,
-                        relative,
-                    ],
-                )
-            })
+            Some(
+                if let Some(project) = has("vitest")
+                    .then(|| angular_project(root, &relative))
+                    .flatten()
+                {
+                    let mut args = vec!["ng".into()];
+                    args.extend(angular_arguments(project, &relative, Some(&title)));
+                    external("npx", args)
+                } else if has("vitest") {
+                    external(
+                        "npx",
+                        vec![
+                            "vitest".into(),
+                            "run".into(),
+                            relative,
+                            "-t".into(),
+                            pattern,
+                        ],
+                    )
+                } else if has("react-scripts") {
+                    let mut args: Vec<String> = ["react-scripts", "test", "--watchAll=false"]
+                        .map(str::to_owned)
+                        .to_vec();
+                    args.extend([relative, "-t".into(), pattern]);
+                    external("npx", args)
+                } else if has("jest") {
+                    let config = jest_config(root, &relative);
+                    let mut args = vec!["jest".into(), relative, "-t".into(), pattern];
+                    args.extend(config);
+                    external("npx", args)
+                } else if has("mocha") {
+                    external(
+                        "npx",
+                        vec!["mocha".into(), relative, "--grep".into(), pattern],
+                    )
+                } else {
+                    external(
+                        "node",
+                        vec![
+                            "--test".into(),
+                            "--test-name-pattern".into(),
+                            pattern,
+                            relative,
+                        ],
+                    )
+                },
+            )
         }
         "java" => {
             let method = java_test(&lines, line)?;
@@ -512,6 +720,82 @@ mod tests {
         assert_eq!(task.program, "node");
         assert_eq!(task.args[..2], ["--test", "--test-name-pattern"]);
         assert_eq!(task.args.last().map(String::as_str), Some("a.test.js"));
+        // Angular compile ses tests lui-même.
+        let angular = project(&[
+            ("projects/site/src/a.spec.ts", code),
+            ("package.json", r#"{"devDependencies":{"vitest":"5"}}"#),
+            (
+                "angular.json",
+                r#"{"projects":{"autre":{"root":"","architect":{"test":{"builder":"@angular/build:karma"}}},
+                    "site":{"root":"projects/site","architect":{"test":{"builder":"@angular/build:unit-test"}}}}}"#,
+            ),
+            ("node_modules/@angular/cli/bin/ng.js", ""),
+        ]);
+        let spec = angular.join("projects/site/src/a.spec.ts");
+        let task = single(&angular, &spec, code, at).unwrap();
+        assert_eq!(
+            task.args,
+            [
+                "ng",
+                "test",
+                "site",
+                "--no-watch",
+                "--no-coverage",
+                "--include=projects/site/src/a.spec.ts",
+                "--filter=additionne \\(1\\+1\\)"
+            ]
+        );
+        let (dir, request) = super::debug_request(&angular, &spec, code, at)
+            .unwrap()
+            .unwrap();
+        assert_eq!(dir, angular);
+        assert_eq!(request["args"][6], "--debug");
+        // Hors d'un test, tout le fichier ; sans l'outil installé, la raison.
+        let whole = super::debug_request(&vitest, &vitest.join("src/a.test.ts"), "", 0).unwrap();
+        assert!(whole.unwrap_err().contains("vitest.mjs"));
+        std::fs::create_dir_all(jest.join("node_modules/jest/bin")).unwrap();
+        std::fs::write(jest.join("node_modules/jest/bin/jest.js"), "").unwrap();
+        let (_, request) = super::debug_request(&jest, &jest.join("a.test.js"), code, at)
+            .unwrap()
+            .unwrap();
+        assert_eq!(request["options"][0], "--inspect-brk=0");
+        assert_eq!(request["args"][3], "additionne \\(1\\+1\\)");
+        // Les tests de bout en bout de NestJS ont leur configuration, et `react-scripts` son propre Jest.
+        let nest = project(&[
+            ("test/app.e2e-spec.ts", code),
+            (
+                "package.json",
+                r#"{"scripts":{"test":"jest","test:e2e":"jest --config ./test/jest-e2e.json"},"devDependencies":{"jest":"30"}}"#,
+            ),
+            ("node_modules/jest/bin/jest.js", ""),
+        ]);
+        let spec = nest.join("test/app.e2e-spec.ts");
+        let task = single(&nest, &spec, code, at).unwrap();
+        assert_eq!(task.args[4], "--config=./test/jest-e2e.json");
+        let (_, request) = super::debug_request(&nest, &spec, code, at)
+            .unwrap()
+            .unwrap();
+        let args = request["args"].as_array().unwrap();
+        assert_eq!(args.last().unwrap(), "--config=./test/jest-e2e.json");
+        let react = project(&[
+            ("src/a.test.js", code),
+            ("package.json", r#"{"dependencies":{"react-scripts":"5"}}"#),
+            ("node_modules/react-scripts/bin/react-scripts.js", ""),
+        ]);
+        let spec = react.join("src/a.test.js");
+        let task = single(&react, &spec, code, at).unwrap();
+        assert_eq!(
+            task.args[..3],
+            ["react-scripts", "test", "--watchAll=false"]
+        );
+        let (_, request) = super::debug_request(&react, &spec, code, at)
+            .unwrap()
+            .unwrap();
+        assert_eq!(request["args"][0], "--inspect-brk=0");
+        assert!(super::debug_request(&node, &node.join("a.test.js"), code, at).is_none());
+        // Les titres d'un test répété ne se devinent pas, et ce n'est pas celui d'au-dessus.
+        let each = "it('un', () => {})\nit.each([1, 2])('vaut %i', () => {\n  ici\n})\n";
+        assert!(single(&node, &node.join("a.test.js"), each, 2).is_none());
         // `it.only(` est reconnu aussi.
         let only = "it.only(\"seul\", () => {})\n";
         assert!(single(&node, &node.join("a.test.js"), only, 0).is_some());

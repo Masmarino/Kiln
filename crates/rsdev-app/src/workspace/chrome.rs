@@ -211,6 +211,7 @@ pub(super) fn commands() -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
         entry("Analyse du linter (activer ou non)", "", ToggleLint),
         entry("Lancer le test sous le curseur", "⌃⇧R", RunTestAtCursor),
         entry("Déboguer", "⇧⌘D", StartDebug),
+        entry("Déboguer le test sous le curseur", "", DebugTestAtCursor),
         entry("Point d'arrêt", "⌘F8", ToggleBreakpoint),
         entry("Arrêter le débogage", "⌘F2", StopDebug),
         entry("Panneau Projet", "⌘1", ToggleSidebar),

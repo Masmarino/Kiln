@@ -7,7 +7,7 @@
 'use strict';
 const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
-const { connect } = require('node:net');
+const { connect, createServer } = require('node:net');
 const { basename, delimiter, dirname, isAbsolute, relative, resolve: join } = require('node:path');
 const { pathToFileURL, fileURLToPath } = require('node:url');
 
@@ -16,6 +16,7 @@ let child = null;
 let socket = null;
 let wire = null; // envoie un message à l'inspecteur
 let inBrowser = false;
+let inTest = false; // le programme est un outil de test : le code débogué tourne souvent dans un processus qu'il lance
 let browser = null;
 let server = null; // le serveur de développement
 let page = null; // la session de l'onglet
@@ -25,17 +26,23 @@ const cdpPending = new Map();
 const scripts = new Map(); // scriptId -> url
 const maps = new Map(); // script compilé -> sa carte de source ; par son url sous Node, par son scriptId dans Chrome, où un
 // même fichier est rechargé avec d'autres lignes
-const loading = new Map(); // scriptId -> la lecture de sa carte, dans Chrome
+const loading = new Map(); // scriptId -> la lecture de sa carte et la pose de ses points d'arrêt
 let searched = false; // le projet a été fouillé
 const breakpoints = new Map(); // clé du chemin -> { path, wishes, ids, byUrl }
+const spots = new Map(); // point d'arrêt posé dans un script compilé -> la ligne de source qu'il vise
+let spot = null; // celle de l'arrêt en cours
+const gone = new Set(); // les points d'arrêt retirés : le programme a pu en atteindre un entre-temps
 const references = new Map(); // variablesReference -> objectId
 const locals = new Map(); // variablesReference des variables locales -> { objects, receiver, outer }
 let nextReference = 1;
 let frames = [];
 let started = false; // le premier arrêt (« break on start ») n'est pas montré
 let configured = false;
+let held = null; // l'arrêt d'une page de test survenu avant que les points d'arrêt soient posés
+let onPage = null; // attend la page où Vitest fait tourner le test
 let directory = process.cwd();
 let step = null; // le pas en cours
+let entering = null; // la ligne d'où « Entrer » est parti, dans un test
 let skipped = 0; // les arrêts passés de suite, dans du code que le compilateur a ajouté
 let exited = false;
 
@@ -135,6 +142,103 @@ async function launch(request) {
     }
   });
 }
+/// Chargé dans chaque processus de l'outil de test. Celui où Vitest ouvre l'inspecteur laisse le système choisir un port libre,
+/// et le navigateur qu'il lance prend `port` : le sien est fixe, et `ng test` ne permet pas d'en changer. Mocha, lui, oublie
+/// `--inspect-brk` quand sa configuration a des `node-option` : le processus de ses tests l'ouvre alors ici.
+const inTestProcess = (port) => `--import=data:text/javascript,${encodeURIComponent(String.raw`
+import inspector from 'node:inspector';
+import processes from 'node:child_process';
+const { open } = inspector;
+inspector.open = (port, ...rest) => open(0, ...rest);
+const { spawn } = processes;
+const moved = (arg) => (arg === '--remote-debugging-port=9229' ? '--remote-debugging-port=PORT' : arg);
+processes.spawn = (program, args, ...rest) => spawn(program, Array.isArray(args) ? args.map(moved) : args, ...rest);
+if (/[\\/]mocha[\\/]lib[\\/]cli[\\/]cli\.[cm]?js$/.test(process.argv[1]) && !inspector.url()) open(0, '127.0.0.1', true);
+`.replace('PORT', port))}`;
+
+/// Vitest compterait le temps passé à l'arrêt dans le délai de ses tests ; `ng test` ne permet pas de le couper.
+const NO_TIMEOUT = `{
+  const config = globalThis.__vitest_worker__?.config;
+  if (config) config.testTimeout = config.hookTimeout = 0;
+}`;
+
+/// Lance un test avec l'outil du projet, et rejoint le processus où il tourne.
+async function launchTest(request) {
+  const { program, cwd, args = [], options = [], port: ask } = request.arguments;
+  inTest = true;
+  directory = cwd || directory;
+  const port = await freePort();
+  // Le port d'origine, pour un navigateur que Vitest ne lance pas lui-même ; s'il répond déjà, c'est un autre programme.
+  const ports = await answers('http://127.0.0.1:9229') ? [port] : [port, 9229];
+  const chosen = ask ? [`--inspect-brk=127.0.0.1:${port}`] : [];
+  server = spawnServer(process.execPath, [...options, program, ...args, ...chosen], directory, {
+    NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} ${inTestProcess(port)}`.trim(),
+  });
+  server.stdin.end();
+  let said = '';
+  let connected = false;
+  const listen = (category) => async (data) => {
+    const text = data.toString();
+    output(filterBanner(text), category);
+    if (/Waiting for the debugger to disconnect/.test(text) && socket) socket.close();
+    if (connected) return;
+    said += text;
+    // Un processus de Node donne une adresse complète ; un navigateur, son port seulement.
+    const found = /Debugger listening on (ws:\/\/[^\s/]+(\/\S+)?)\s/.exec(said);
+    if (!found) return;
+    connected = true;
+    try {
+      if (found[2]) await attach(found[1]);
+      else await attachPage(ports);
+      await cdp('Debugger.setInstrumentationBreakpoint', { instrumentation: 'beforeScriptWithSourceMapExecution' });
+      respond(request);
+      emit('initialized');
+    } catch (error) {
+      respond(request, {}, String(error.message ?? error));
+      stopAll();
+    }
+  };
+  server.stdout.on('data', listen('stdout'));
+  server.stderr.on('data', listen('stderr'));
+  server.on('error', (error) => respond(request, {}, String(error.message)));
+  server.on('close', (code) => {
+    server = null;
+    if (connected) return finish(code);
+    respond(request, {}, `l'outil de test s'est arrêté avec le code ${code}, sans processus à déboguer`);
+  });
+}
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const probe = createServer();
+    probe.on('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const { port } = probe.address();
+      probe.close(() => resolve(port));
+    });
+  });
+}
+/// Rejoint la page où Vitest fait tourner le test, dans le navigateur ouvert sur l'un de ces ports. Vitest arrête lui-même le
+/// test à sa première ligne : il y a le temps de poser les points d'arrêt.
+async function attachPage(ports) {
+  let url;
+  for (const start = Date.now(); !url; await new Promise((resolve) => setTimeout(resolve, 50))) {
+    if (!server) throw new Error("l'outil de test s'est arrêté avant d'ouvrir son navigateur");
+    if (Date.now() - start > 60000) throw new Error("le navigateur du test ne répond pas : seuls Chrome, Edge et Chromium se déboguent");
+    for (const port of ports) {
+      url ??= await fetch(`http://127.0.0.1:${port}/json/version`).then((r) => r.json()).then((v) => v.webSocketDebuggerUrl, () => undefined);
+    }
+  }
+  inBrowser = true;
+  const found = new Promise((resolve) => { onPage = resolve; });
+  await connectTo(url);
+  await cdp('Target.setDiscoverTargets', { discover: true });
+  const target = await found;
+  address = target.url;
+  ({ sessionId: page } = await cdp('Target.attachToTarget', { targetId: target.targetId, flatten: true }));
+  await cdp('Runtime.enable');
+  await cdp('Debugger.enable');
+  await cdp('Debugger.setBlackboxPatterns', { patterns: [INSTALLED.source] });
+}
 function filterBanner(text) {
   return text
     .split('\n')
@@ -142,23 +246,25 @@ function filterBanner(text) {
     .join('\n');
 }
 
-function attach(url) {
+function connectTo(url) {
   return new Promise((resolve, reject) => {
     socket = new WebSocket(url);
     socket.onerror = () => reject(new Error('connexion à l\'inspecteur impossible'));
-    socket.onclose = () => finish(0);
+    // Un test se finit avec son outil, qui donne encore le bilan.
+    socket.onclose = () => { if (inTest) wire = null; else finish(0); };
     socket.onmessage = (message) => onCdp(JSON.parse(message.data));
-    socket.onopen = async () => {
+    socket.onopen = () => {
       wire = (text) => { if (socket.readyState === 1) socket.send(text); };
-      try {
-        await cdp('Runtime.enable');
-        await cdp('Debugger.enable');
-        // Un pas ne s'arrête pas dans les rouages de Node.
-        await cdp('Debugger.setBlackboxPatterns', { patterns: ['^node:'] });
-        resolve();
-      } catch (error) { reject(error); }
+      resolve();
     };
   });
+}
+async function attach(url) {
+  await connectTo(url);
+  // Sans `Runtime.enable`, dont rien ici n'a besoin : il fait planter Node 26 dans du code chargé par `tsx`.
+  await cdp('Debugger.enable');
+  // Un pas ne s'arrête pas dans les rouages de Node.
+  await cdp('Debugger.setBlackboxPatterns', { patterns: inTest ? ['^node:', INSTALLED.source] : ['^node:'] });
 }
 
 /// Lance le serveur de développement, puis Chrome sur un onglet vide. L'application n'y est ouverte qu'une fois les points
@@ -208,7 +314,7 @@ async function launchBrowser(request) {
   }
 }
 
-function spawnServer(program, args, cwd) {
+function spawnServer(program, args, cwd, env = {}) {
   return spawn(program, args, {
     cwd,
     // Son propre groupe, pour l'arrêter avec tout ce qu'il a lancé.
@@ -216,7 +322,7 @@ function spawnServer(program, args, cwd) {
     windowsHide: true,
     // Entrée laissée ouverte : Vite s'arrête quand elle se ferme.
     stdio: ['pipe', 'pipe', 'pipe'],
-    env: { ...process.env, PATH: dirname(process.execPath) + delimiter + process.env.PATH, NO_COLOR: '1', BROWSER: 'none' },
+    env: { ...process.env, PATH: dirname(process.execPath) + delimiter + process.env.PATH, NO_COLOR: '1', BROWSER: 'none', ...env },
   });
 }
 
@@ -360,14 +466,21 @@ function onCdp(message) {
     const map = maps.has(params.url) ? undefined : readMap(params);
     if (map) {
       maps.set(params.url, map);
-      for (const wanted of breakpoints.values()) place(params.url, map, wanted).catch(() => {});
+      const placed = [...breakpoints.values()].map((wanted) => place(params.url, map, wanted).catch(() => {}));
+      loading.set(params.scriptId, Promise.all(placed));
     }
-  } else if (method === 'Debugger.paused') paused(params);
+  } else if (method === 'Debugger.paused') {
+    if (inTest && inBrowser && !configured) held = params;
+    else paused(params);
+  }
   else if (method === 'Debugger.resumed') {
     frames = [];
     emit('continued', { threadId: 1, allThreadsContinued: true });
   }
-  else if (!inBrowser) return; // La console de Node passe déjà par la sortie standard du programme.
+  else if (method === 'Target.targetCreated' || method === 'Target.targetInfoChanged') {
+    if (params.targetInfo.type === 'page' && /^https?:/.test(params.targetInfo.url)) onPage?.(params.targetInfo);
+  }
+  else if (!inBrowser || (inTest && method !== 'Runtime.executionContextsCleared')) return; // La console de Node, comme celle d'un test, passe déjà par la sortie standard du programme.
   else if (method === 'Runtime.consoleAPICalled') output(`${params.args.map((a) => (a.type === 'string' ? a.value : show(a))).join(' ')}\n`);
   else if (method === 'Runtime.exceptionThrown') output(`${params.exceptionDetails.exception?.description ?? params.exceptionDetails.text}\n`, 'stderr');
   else if (method === 'Runtime.executionContextsCleared') {
@@ -381,11 +494,13 @@ const BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/
 
 // Ce qui n'est pas du projet : paquets installés, et caches où Vite et Angular les regroupent. Dans une adresse de
 // Webpack, le fichier suit les outils qui l'ont transformé, séparés par des `!`.
-const INSTALLED = /\/node_modules\/[^!]*$|\/\.vite\/|\/\.angular\/|\/@vite\//;
+const INSTALLED = /\/__vitest\w*__\/|[\\/]node_modules[\\/][^!]*$|\/\.vite\/|\/\.angular\/|\/@vite\//;
 
 /// La carte de source d'un script : ses fichiers, en chemins du disque. Celles des paquets installés sont ignorées : leurs
 /// sources ne sont en général pas livrées.
-function readMap({ url, sourceMapURL }) {
+function readMap({ url: named, sourceMapURL }) {
+  // Jest nomme ses scripts par leur chemin.
+  const url = isAbsolute(named) ? pathToFileURL(named).href : named;
   if (!sourceMapURL || !url.startsWith('file:') || INSTALLED.test(url)) return undefined;
   try {
     const inline = inlineMap(sourceMapURL);
@@ -520,24 +635,42 @@ async function place(script, map, wanted) {
         ? await cdp('Debugger.setBreakpoint', { location: { scriptId: script, ...where }, ...condition })
         : await cdp('Debugger.setBreakpointByUrl', { ...where, urlRegex: `^${escapeRegex(url)}$`, ...condition });
       wanted.ids.push(breakpointId);
+      spots.set(breakpointId, { path: map.files[file], line: wish.at });
     } catch { /* déjà posé au même endroit */ }
   }
   // Une demande plus récente a pu remplacer celle-ci pendant la pose.
   if (breakpoints.get(key(wanted.path)) !== wanted) await forget(wanted.ids.splice(0));
 }
 async function forget(ids) {
+  for (const id of ids) gone.add(id);
   for (const breakpointId of ids) await cdp('Debugger.removeBreakpoint', { breakpointId }).catch(() => {});
 }
 
+function noTimeout({ callFrames: [{ callFrameId }] }) {
+  return cdp('Debugger.evaluateOnCallFrame', { callFrameId, expression: NO_TIMEOUT }).catch(() => {});
+}
 async function paused(params) {
   if (params.reason === 'instrumentation') {
+    // Chrome n'évalue rien pendant cet arrêt-là.
+    if (inTest && !inBrowser) await noTimeout(params);
     await loading.get(params.data?.scriptId ?? params.callFrames[0]?.location.scriptId);
     return void cdp('Debugger.resume').catch(() => {});
   }
-  const byBreakpoint = (params.hitBreakpoints ?? []).length > 0;
+  const hits = params.hitBreakpoints ?? [];
+  let byBreakpoint = hits.some((id) => !gone.has(id));
+  if (hits.length && !byBreakpoint && !step) {
+    // Posé d'après les lignes de la source, avant que la carte du script donne les siennes : c'est rarement le bon endroit.
+    const { location } = params.callFrames[0];
+    await loading.get(location.scriptId);
+    const { path, line, added } = placeOf(location);
+    const wishes = breakpoints.get(key(path ?? ''))?.wishes ?? [];
+    byBreakpoint = !added && wishes.some((wish) => (wish.at ?? wish.line) === line && !wish.condition);
+    if (!byBreakpoint) return void cdp('Debugger.resume').catch(() => {});
+  }
   // Le premier arrêt est celui de `--inspect-brk` : on le saute, sauf si une ligne s'y trouve.
   if (!started && !byBreakpoint && params.reason !== 'exception') {
     started = true;
+    if (inTest) await noTimeout(params);
     return void cdp('Debugger.resume').catch(() => {});
   }
   started = true;
@@ -546,14 +679,30 @@ async function paused(params) {
     skipped++;
     return void cdp(step === 'Debugger.stepInto' ? 'Debugger.stepOut' : step).catch(() => {});
   }
+  // Vitest donne ce qu'un test importe par un accesseur à lui : « Entrer » en ressort, puis entre dans l'appel qui suit.
+  if (entering && !byBreakpoint && skipped < 50) {
+    const top = params.callFrames[0].location;
+    const outside = INSTALLED.test(scripts.get(top.scriptId) ?? '');
+    if (outside || (skipped && lineOf(top) === entering)) {
+      skipped++;
+      return void cdp(outside ? 'Debugger.stepOut' : 'Debugger.stepInto').catch(() => {});
+    }
+  }
   frames = params.callFrames;
+  // V8 s'arrête à la fin d'un `return` : dans du code compact, c'est déjà la ligne suivante.
+  spot = spots.get(hits.find((id) => !gone.has(id) && spots.has(id)));
   references.clear();
   locals.clear();
   const reason = byBreakpoint ? 'breakpoint' : params.reason === 'exception' ? 'exception' : 'step';
   emit('stopped', { reason, threadId: 1, allThreadsStopped: true });
 }
+function lineOf(location) {
+  const { path, line } = placeOf(location);
+  return `${path}:${line}`;
+}
 function resume(method) {
   step = method === 'Debugger.resume' ? null : method;
+  entering = inTest && method === 'Debugger.stepInto' && frames.length ? lineOf(frames[0].location) : null;
   skipped = 0;
   cdp(method).catch(() => {});
 }
@@ -562,6 +711,7 @@ function resume(method) {
 function pathOf(url) {
   try {
     if (url.startsWith('file:')) return fileURLToPath(url);
+    if (!inBrowser && isAbsolute(url)) return url;
     if (!inBrowser || new URL(url).origin !== new URL(address).origin) return undefined;
     const path = decodeURIComponent(new URL(url).pathname);
     // Vite donne ainsi les fichiers hors de son dossier.
@@ -589,14 +739,14 @@ async function setBreakpoints(request) {
         lineNumber: wish.line - 1,
         urlRegex: inBrowser
           ? `^https?://.*/${escapeRegex(encodeURI(relative(directory, path).replaceAll('\\', '/')))}(\\?[tv]=[^&]*)?$` // pas `App.vue?type=style` : Vite sert aussi le style à cette adresse
-          : escapeRegex(pathToFileURL(path).href),
+          : `(${escapeRegex(pathToFileURL(path).href)}|^${escapeRegex(path)})$`,
         ...(wish.condition ? { condition: wish.condition } : {}),
       });
       wanted.byUrl.push(set.breakpointId);
       wish.set = true;
     } catch { wish.set = false; }
   }
-  if (!inBrowser && !/\.[cm]?js$/.test(path)) searchProject();
+  if (!inBrowser && !inTest && !/\.[cm]?js$/.test(path)) searchProject();
   for (const [script, map] of [...maps]) await place(script, map, wanted);
   respond(request, { breakpoints: wanted.wishes.map(({ line, at, set }) => ({ verified: set, line: at ?? line })) });
 }
@@ -611,12 +761,13 @@ async function handle(request) {
     switch (request.command) {
       case 'initialize':
         return respond(request, { supportsConfigurationDoneRequest: true, supportsConditionalBreakpoints: true, supportsEvaluateForHovers: true });
-      case 'launch': return await (args.browser ? launchBrowser : launch)(request);
+      case 'launch': return await (args.browser ? launchBrowser : args.test ? launchTest : launch)(request);
       case 'setBreakpoints': return await setBreakpoints(request);
       case 'setExceptionBreakpoints': return respond(request);
       case 'configurationDone':
         configured = true;
         respond(request);
+        if (inTest && inBrowser) return void (held && paused(held));
         return void cdp(...(inBrowser ? ['Page.navigate', { url: address }] : ['Runtime.runIfWaitingForDebugger'])).catch(() => {});
       case 'threads': return respond(request, { threads: [{ id: 1, name: 'main' }] });
       case 'stackTrace': {
@@ -626,7 +777,7 @@ async function handle(request) {
           .filter(({ url }) => !url.startsWith('node:'))
           .slice(0, args.levels ?? 50)
           .map(({ frame, id }) => {
-            const { path, line, column } = placeOf(frame.location);
+            const { path, line, column } = id === 0 && spot ? { ...spot, column: 1 } : placeOf(frame.location);
             return {
               id, name: frame.functionName || '(anonyme)', line, column,
               ...(path ? { source: { path, name: basename(path) } } : {}),

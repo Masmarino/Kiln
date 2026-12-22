@@ -129,6 +129,7 @@ actions!(
         QualityCheckProject,
         QualityFixProject,
         RunTestAtCursor,
+        DebugTestAtCursor,
         ToggleServices,
         NewWindow,
         NextProject,
@@ -649,6 +650,7 @@ fn menus() -> Vec<Menu> {
             a("Choisir la commande…", ChooseTask),
             a("Lancer les tests", RunTests),
             a("Lancer le test sous le curseur", RunTestAtCursor),
+            a("Déboguer le test sous le curseur", DebugTestAtCursor),
             a("Couverture de code : mesurer", RunCoverage),
             a("Couverture de code : effacer", ClearCoverage),
             a("Envoyer la requête HTTP", SendRequest),
@@ -2217,6 +2219,9 @@ impl Workspace {
                 this.quality_project("corriger le projet", cx)
             }))
             .on_action(cx.listener(|this, _: &RunTestAtCursor, _, cx| this.run_test_at_cursor(cx)))
+            .on_action(cx.listener(|this, _: &DebugTestAtCursor, window, cx| {
+                this.debug_test_at_cursor(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &ToggleTheme, _, cx| this.toggle_theme(cx)))
             .on_action(
                 cx.listener(|this, _: &SearchEverywhere, window, cx| {

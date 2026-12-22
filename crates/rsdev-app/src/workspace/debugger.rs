@@ -273,18 +273,62 @@ impl Workspace {
         self.start_debugging(window, cx);
     }
 
-    /// Lance la configuration de `launch.json` choisie, sinon compile et lance le programme du projet, sous le débogueur.
-    pub(crate) fn start_debugging(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Le projet ouvert, s'il peut être débogué maintenant ; sinon, dit pourquoi.
+    fn debuggable_root(&mut self, cx: &mut Context<Self>) -> Option<PathBuf> {
         if self.debugger.session.is_some() {
-            return self.report("Un débogage est déjà en cours", cx);
+            self.report("Un débogage est déjà en cours", cx);
+            return None;
         }
         let Some(root) = self.root.clone() else {
-            return self.report("Ouvrez d'abord un projet", cx);
+            self.report("Ouvrez d'abord un projet", cx);
+            return None;
         };
         self.refresh_trust(cx);
         if !self.allowed("le débogueur", cx) {
-            return self.report_untrusted(cx);
+            self.report_untrusted(cx);
+            return None;
         }
+        Some(root)
+    }
+
+    pub(super) fn debug_test_at_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.debuggable_root(cx) else {
+            return;
+        };
+        if !self.debug_test(&root, window, cx) {
+            self.report(
+                "Ouvrez un fichier de test Vitest, Jest ou Mocha pour le déboguer",
+                cx,
+            );
+        }
+    }
+
+    /// Débogue le test sous le curseur, ou tout son fichier hors d'un test. Rend `false` si Kiln ne sait pas déboguer ce fichier comme un test.
+    fn debug_test(&mut self, root: &Path, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return false;
+        };
+        let found = {
+            let editor = tab.editor.read(cx);
+            let line = editor.cursor_position().line as usize;
+            rsdev_core::testing::debug_request(root, tab.document.path(), &editor.value(), line)
+        };
+        let Some(request) = found else {
+            return false;
+        };
+        self.debug_with("Préparation du test…", window, cx, move || {
+            let (directory, launch) = request?;
+            let (node, adapter) = debug::node_adapter()?;
+            Ok((node, vec![adapter], launch, "node", directory))
+        });
+        true
+    }
+
+    /// Lance la configuration de `launch.json` choisie, sinon compile et lance le programme du projet, sous le débogueur.
+    pub(crate) fn start_debugging(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.debuggable_root(cx) else {
+            return;
+        };
         if let Some(name) = self.last_launch.clone() {
             let active = self.active_path();
             return self.debug_with("Préparation…", window, cx, move || {
@@ -294,6 +338,10 @@ impl Workspace {
                 let (node, adapter) = debug::node_adapter()?;
                 Ok((node, vec![adapter], launch, "node", directory))
             });
+        }
+        // Un test ouvert passe avant l'application à laquelle il appartient.
+        if self.debug_test(&root, window, cx) {
+            return;
         }
         // Rust par `lldb-dap` ; sinon une application web, Node, Python, Java ou Go, pour le fichier ouvert ou le point
         // d'entrée du projet.
