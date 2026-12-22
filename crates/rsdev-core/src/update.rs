@@ -682,19 +682,19 @@ mod tests {
     #[test]
     fn a_github_release_is_read_with_its_macos_assets() {
         let json = json!({
-            "tag_name": "v0.2.0", "name": "", "body": "  Nouveautés\n- tout  ", "html_url": "https://github.com/x/y/releases/tag/v0.2.0",
-            "assets": [{"name": "Kiln-v0.2.0-macos-arm64.zip"}, {"name": "Kiln-v0.2.0-macos-arm64.zip.sha256"}, {"name": "autre.txt"}]
+            "tag_name": "v9.0.0", "name": "", "body": "  Nouveautés\n- tout  ", "html_url": "https://github.com/x/y/releases/tag/v9.0.0",
+            "assets": [{"name": "Kiln-v9.0.0-macos-arm64.zip"}, {"name": "Kiln-v9.0.0-macos-arm64.zip.sha256"}, {"name": "autre.txt"}]
         });
         let release = parse_release_for(&json, Target::Mac).unwrap();
-        assert_eq!(release.name, "v0.2.0");
+        assert_eq!(release.name, "v9.0.0");
         assert_eq!(release.notes, "Nouveautés\n- tout");
         assert_eq!(
             release.archive.as_deref(),
-            Some("Kiln-v0.2.0-macos-arm64.zip")
+            Some("Kiln-v9.0.0-macos-arm64.zip")
         );
         assert_eq!(
             release.sha256.as_deref(),
-            Some("Kiln-v0.2.0-macos-arm64.zip.sha256")
+            Some("Kiln-v9.0.0-macos-arm64.zip.sha256")
         );
         assert!(release.newer_than_current());
         assert!(parse_release(&json!({"message": "Not Found"})).is_err());
