@@ -326,8 +326,8 @@ panneau.
   installer), conteneurs de processus sous Windows ; sans lui, l'atelier refuse de démarrer.
 - **Sous Windows** : Windows 11 24H2 ou plus récent, avec les mises à jour de l'automne 2026. Rien à installer, et aucun droit
   changé sur vos fichiers. À savoir :
-  - Pas encore essayé avec le vrai Claude Code, seulement avec un faux agent.
-  - Le bash de Git n'y démarre pas (Git 2.56) : les crochets et scripts en shell y échouent.
+  - Claude Code y a été essayé face à un faux serveur, pas encore avec un vrai compte.
+  - Le bash de Git n'y démarre pas (Git 2.56) : l'agent emploie PowerShell, et les crochets et scripts en shell échouent.
   - L'agent peut lire votre registre, donc vos variables d'environnement enregistrées dans Windows : n'y laissez pas de jeton.
 - **Ce qui reste ouvert** : le réseau. L'agent joint Internet et, sauf sous Windows, les serveurs de votre poste, dont une base
   sur `localhost`.
@@ -893,7 +893,7 @@ les paquets Linux (`scripts/build-linux.sh`) et ceux de Windows (`target/windows
       installés par l'assistant (ils étaient déjà là), l'Instant Client d'Oracle jamais téléchargé.
 - [ ] Vérifier la mise à jour de bout en bout : installer la 0.1.3 puis passer à la 0.2.0 depuis l'application.
 - [ ] Essayer l'atelier sous Linux avec le vrai Claude Code, sur une vraie machine (essayé avec un faux agent, en conteneur).
-- [ ] Essayer l'atelier sous Windows avec le vrai Claude Code (l'enclos y est, essayé avec un faux agent).
+- [ ] Essayer l'atelier sous Windows avec le vrai Claude Code sur un vrai compte (essayé face à un faux serveur).
 
 ### Windows et Linux
 

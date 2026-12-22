@@ -451,10 +451,17 @@ pub async fn run(
                 .block_task()
                 .await?
                 .agent_capabilities;
+            // Le bash de Git ne démarre pas dans l'enclos de Windows : l'agent y emploie PowerShell.
+            let without: &[&str] = if cfg!(windows) {
+                &["Bash", "Monitor"]
+            } else {
+                &[]
+            };
             // Les permissions et crochets personnels de Claude Code ne valent pas ici : seul le projet compte.
             let meta = json!({ "claudeCode": { "options": {
                 "settingSources": ["project"],
                 "allowDangerouslySkipPermissions": false,
+                "disallowedTools": without,
             } } });
             let meta = meta.as_object().cloned();
             let mut resumed = None;
