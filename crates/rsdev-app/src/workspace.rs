@@ -855,6 +855,7 @@ pub struct Workspace {
     github: Entity<Github>,
     kube: Entity<Kube>,
     atelier: Entity<Atelier>,
+    _atelier_events: Subscription,
     /// La dernière couverture mesurée : fichier → lignes exécutées.
     coverage: rsdev_core::coverage::Coverage,
     coverage_running: bool,
@@ -911,9 +912,6 @@ impl Workspace {
             }),
             cx.subscribe_in(&kube, window, |this, _, event, _, cx| match event {
                 KubeEvent::Logs(task) => this.launch_task(task.clone(), cx),
-            }),
-            cx.subscribe_in(&atelier, window, |this, _, event, window, cx| {
-                this.on_atelier(event, window, cx)
             }),
             cx.subscribe_in(&github, window, |this, _, event, window, cx| match event {
                 GithubEvent::Changed(message) => this.after_git(Ok(message.clone()), window, cx),
@@ -1080,6 +1078,7 @@ impl Workspace {
             docker,
             github,
             kube,
+            _atelier_events: cx.subscribe_in(&atelier, window, Self::on_atelier),
             atelier,
             coverage: BTreeMap::new(),
             coverage_running: false,
@@ -1095,12 +1094,12 @@ impl Workspace {
             _subscriptions: subscriptions,
         };
         if let Some(root) = root {
-            this.set_root(root, cx);
+            this.set_root(root, window, cx);
         }
         this
     }
 
-    fn set_root(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+    fn set_root(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let root = match rsdev_core::platform::canonical(&root) {
             Ok(path) if path.is_dir() => path,
             _ => return self.report(format!("{} n'est pas un dossier", root.display()), cx),
@@ -1165,10 +1164,7 @@ impl Workspace {
         });
         self.replace
             .update(cx, |view, _| view.set_project(root.clone()));
-        self.atelier.update(cx, |atelier, _| {
-            atelier.set_project(root.clone());
-            atelier.set_trusted(trusted);
-        });
+        self.place_atelier(&root, window, cx);
         self.root = Some(root);
         self.load_plugins();
         cx.emit(WorkspaceEvent::Renamed);
@@ -1367,7 +1363,7 @@ impl Workspace {
         self.refresh_tree(cx);
     }
 
-    fn report(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
+    pub(crate) fn report(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.status = crate::appearance::keys(&message.into());
         cx.notify();
     }
@@ -1589,6 +1585,31 @@ impl Workspace {
         false
     }
 
+    #[cfg(test)]
+    pub(crate) fn atelier(&self) -> Entity<Atelier> {
+        self.atelier.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn status(&self) -> &str {
+        &self.status
+    }
+
+    /// Dit ce que quitter arrêterait, sans taire les fichiers à perdre.
+    pub(crate) fn warn(&mut self, warning: String, saved: bool, cx: &mut Context<Self>) {
+        let unsaved = if saved {
+            ""
+        } else {
+            ". Des fichiers ne sont pas enregistrés"
+        };
+        self.report(format!("{warning}{unsaved}"), cx);
+    }
+
+    /// L'onglet s'en va : sa tâche continue sans lui.
+    pub(crate) fn leave(&mut self, cx: &mut Context<Self>) {
+        crate::background::keep(&self.atelier, cx);
+    }
+
     /// Quitter ferme toutes les fenêtres : aucune ne doit avoir de fichier à perdre.
     fn quit(&mut self, _: &Quit, _: &mut Window, cx: &mut Context<Self>) {
         let mut ready = self.confirm_quit(cx);
@@ -1597,6 +1618,9 @@ impl Workspace {
             if other.entity_id() != this {
                 ready &= other.update(cx, |other, cx| other.confirm_quit(cx));
             }
+        }
+        if let Some(warning) = crate::background::warning("quittez de nouveau", cx) {
+            return self.warn(warning, ready, cx);
         }
         if ready {
             cx.quit();

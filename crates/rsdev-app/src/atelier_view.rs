@@ -25,6 +25,7 @@ use rsdev_core::atelier::{
 
 use crate::{
     appearance::{MONO, file_badge, icon},
+    background,
     widgets::{empty_state, lit},
 };
 
@@ -33,8 +34,6 @@ pub enum AtelierEvent {
     Start,
     /// L'utilisateur accepte que l'agent envoie du code de ce projet à son fournisseur.
     Consent,
-    /// À dire même si le panneau est fermé.
-    Notice(String),
     /// Les adresses permises au projet ont changé : les garder.
     Hosts(BTreeSet<String>),
     /// Relire les changements de cette tâche, dans cette copie.
@@ -239,6 +238,8 @@ fn verdict(blame: &Blame) -> (String, Vec<(&'static str, &[String])>) {
 
 impl Atelier {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        background::register(cx.weak_entity(), cx);
+        let (prompt, next, token) = Self::fields(window, cx);
         Self {
             root: None,
             store: None,
@@ -256,25 +257,105 @@ impl Atelier {
             unfolded: None,
             selected: None,
             confirming: None,
-            prompt: cx.new(|cx| {
+            prompt,
+            next,
+            token,
+        }
+    }
+
+    fn fields(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (
+        Entity<TextareaState>,
+        Entity<TextareaState>,
+        Entity<InputState>,
+    ) {
+        (
+            cx.new(|cx| {
                 TextareaState::new(window, cx)
                     .rows(5)
                     .placeholder("Le test de la moyenne échoue : trouve pourquoi et corrige")
             }),
-            next: cx.new(|cx| {
+            cx.new(|cx| {
                 TextareaState::new(window, cx)
                     .rows(2)
                     .placeholder("Ajoute aussi un test pour une liste vide")
             }),
-            token: cx.new(|cx| {
+            cx.new(|cx| {
                 InputState::new(window, cx)
                     .masked(true)
                     .placeholder("Jeton de claude setup-token")
             }),
+        )
+    }
+
+    /// Reprend sa place dans un onglet, peut-être d'une autre fenêtre : ses champs tiennent à la leur.
+    pub fn adopt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        (self.prompt, self.next, self.token) = Self::fields(window, cx);
+        cx.notify();
+    }
+
+    pub fn root(&self) -> Option<&std::path::Path> {
+        self.root.as_deref()
+    }
+
+    /// Une tâche ou ses contrôles tournent.
+    pub fn busy(&self) -> bool {
+        !self.running.is_empty() || !self.controls.is_empty()
+    }
+
+    /// Fait comme si une tâche tournait : l'agent n'est pas là dans les tests.
+    #[cfg(test)]
+    pub fn pretend(&mut self, prompt: &str) -> String {
+        let root = self.root.clone().unwrap();
+        self.store = Some(root.join("taches"));
+        let record = Record::new(&root, prompt);
+        let id = record.id.clone();
+        self.records.push(record);
+        self.running.insert(
+            id.clone(),
+            Running {
+                asked: Default::default(),
+                _stop: oneshot::channel().0,
+                _reading: Task::ready(()),
+            },
+        );
+        id
+    }
+
+    #[cfg(test)]
+    pub fn finish(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.end(id, State::Failed("essai".into()), cx);
+    }
+
+    #[cfg(test)]
+    pub fn selected(&self) -> Option<&str> {
+        self.selected.as_deref()
+    }
+
+    /// Ce qu'on perdrait à tout arrêter : l'identifiant et le titre. Une comparaison, elle, se refait.
+    pub fn working(&self) -> Vec<(String, String)> {
+        (self.records.iter())
+            .filter(|r| self.running.contains_key(&r.id) || self.held(&r.id))
+            .map(|r| (r.id.clone(), r.title()))
+            .collect()
+    }
+
+    pub fn select(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.records.iter().any(|r| r.id == id) {
+            self.selected = Some(id.to_owned());
+            cx.notify();
         }
     }
 
-    /// Change de projet. Les tâches en cours de l'ancien s'arrêtent : on ne suit pas ce qu'on ne montre plus.
+    fn tell(&self, id: &str, said: String, cx: &mut Context<Self>) {
+        if let Some(root) = &self.root {
+            background::tell(root, id, said, cx);
+        }
+    }
+
+    /// Change de projet. Un atelier au travail n'en change pas : `background` le garde.
     pub fn set_project(&mut self, root: PathBuf) {
         self.running.clear();
         self.controls.clear();
@@ -289,9 +370,21 @@ impl Atelier {
 
     pub fn set_trusted(&mut self, trusted: bool) {
         self.trusted = trusted;
-        if !trusted {
-            self.running.clear();
-            self.controls.clear();
+        if trusted {
+            return;
+        }
+        self.controls.clear();
+        for (id, running) in self.running.drain() {
+            drop(running);
+            let Some(record) = self.records.iter_mut().find(|r| r.id == id) else {
+                continue;
+            };
+            record.seconds = taches::now().saturating_sub(record.started);
+            record.state = State::Stopped;
+            if let Some(store) = &self.store {
+                // À défaut, elle sera relue comme arrêtée : c'est le cas de toute tâche restée en cours.
+                record.save(store).ok();
+            }
         }
     }
 
@@ -548,18 +641,19 @@ impl Atelier {
                 let title = record.title();
                 if let Some(running) = self.running.get_mut(id) {
                     running.asked.push_back((request, reply));
+                    // Les suivantes attendent leur tour : une seule fois suffit.
+                    if running.asked.len() == 1 {
+                        self.call(id, &title, cx);
+                    }
                 }
-                self.call(&title, cx);
             }
             Signal::Ended(state) => self.end(id, state, cx),
         }
         cx.notify();
     }
 
-    fn call(&self, title: &str, cx: &mut Context<Self>) {
-        cx.emit(AtelierEvent::Notice(format!(
-            "Atelier : « {title} » attend votre accord"
-        )));
+    fn call(&self, id: &str, title: &str, cx: &mut Context<Self>) {
+        self.tell(id, format!("« {title} » attend votre accord"), cx);
     }
 
     fn end(&mut self, id: &str, state: State, cx: &mut Context<Self>) {
@@ -569,6 +663,7 @@ impl Atelier {
         };
         record.seconds = taches::now().saturating_sub(record.started);
         record.state = state;
+        let record = record.clone();
         // Finie : c'est après les contrôles qu'on le dit.
         let done = record.state == State::Review;
         if !done {
@@ -576,12 +671,9 @@ impl Atelier {
                 State::Failed(_) => "a échoué",
                 _ => "est arrêtée",
             };
-            cx.emit(AtelierEvent::Notice(format!(
-                "Atelier : « {} » {said}",
-                record.title()
-            )));
+            let said = format!("« {} » {said}", record.title());
+            self.tell(id, said, cx);
         }
-        let record = record.clone();
         if let Some(store) = &self.store
             && let Err(error) = record.save(store)
         {
@@ -618,7 +710,9 @@ impl Atelier {
                                 && checking.stop.is_some()
                             {
                                 checking.asked.push_back((request, reply));
-                                this.call(&title, cx);
+                                if checking.asked.len() == 1 {
+                                    this.call(&key, &title, cx);
+                                }
                             }
                         }
                         controles::Signal::Found(checks) => {
@@ -666,10 +760,8 @@ impl Atelier {
             }
             None => {
                 if let Some(record) = self.records.iter().find(|r| r.id == id) {
-                    cx.emit(AtelierEvent::Notice(format!(
-                        "Atelier : « {} » est à relire, {summary}",
-                        record.title(),
-                    )));
+                    let said = format!("« {} » est à relire, {summary}", record.title());
+                    self.tell(id, said, cx);
                 }
             }
         }
@@ -728,9 +820,7 @@ impl Atelier {
                     if done && !empty {
                         this.control(&id, cx);
                     } else if done {
-                        cx.emit(AtelierEvent::Notice(
-                            "Atelier : tâche finie, rien à relire".into(),
-                        ));
+                        this.tell(&id, "tâche finie, rien à relire".into(), cx);
                     }
                     cx.notify();
                 }
@@ -791,12 +881,18 @@ impl Atelier {
             }
         }
         answer.send(allowed).ok();
+        if let Some(root) = &self.root {
+            background::hush(root, id, cx);
+        }
         cx.notify();
     }
 
     /// Arrête : ce qui attendait un accord est refusé, et l'agent s'éteint de son côté.
     fn stop(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.running.contains_key(id) {
+            if let Some(root) = &self.root {
+                background::hush(root, id, cx);
+            }
             self.end(id, State::Stopped, cx);
         }
     }
