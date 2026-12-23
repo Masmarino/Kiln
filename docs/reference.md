@@ -356,7 +356,17 @@ panneau.
   - *Tests* : `cargo test`, le script `test` de `package.json` (sinon `node --test`), `go test`, Maven, Gradle et pytest, à la
     racine du projet seulement. Ils tournent dans l'enclos, sans le jeton de l'agent, 20 minutes au plus. Les paquets npm
     manquants y sont installés d'après le verrou, sans leurs scripts. Ce que les tests écrivent est effacé.
-  - Kiln ne sait pas si un test échouait déjà avant la tâche.
+  - *Cassé ou pas* : si une commande de test échoue, Kiln la relance sur le code de départ de la tâche et classe chaque échec :
+    **cassé** par la tâche (tests ajoutés compris), **échouait déjà**, **instable** (il ne donne pas toujours le même résultat
+    sur le même code) ou **ne tournait pas** (le départ ne compilait pas). *Faire corriger* le dit à l'agent.
+    - Avant d'accuser la tâche, Kiln rejoue les tests des deux côtés, de une à quatre fois selon leur durée. Un test qui échoue
+      très rarement peut encore lui échapper.
+    - Les résultats s'affichent sans attendre la comparaison. *Relire* et *Faire corriger* l'arrêtent, et gardent ce qu'elle a
+      déjà trouvé. Ceux du code de départ sont gardés avec la tâche : les contrôles suivants ne le relancent pas.
+    - Il lit la sortie de `cargo test`, `node --test`, Vitest, Jest, Mocha, AVA, Tape, Go, Maven, Gradle et pytest, et les
+      erreurs de compilation de Rust, TypeScript, Java et Kotlin. Pour un autre outil, il compare les lignes d'erreur. Si la
+      commande échoue des deux côtés sans rien écrire, il dit qu'il ne sait pas.
+    - Si la tâche a changé la liste des paquets npm, ceux du départ sont réinstallés, d'après le verrou.
 - **Relire** : les fichiers changés, bloc par bloc. *Reprendre* écrit dans le projet, sans commit ni index ; *Refuser* retire
   le changement de la copie. Un seul bloc, un fichier ou tout ; « Annuler le dernier geste » revient en arrière tant que la
   relecture est ouverte et que les fichiers n'ont pas changé depuis. Les versions passent aussi dans l'historique local.

@@ -3,6 +3,7 @@
 //!
 //! L'audit compare deux instantanés (la référence et la copie), sortis du suivi : il lit ce qui sera montré. Les tests sont du
 //! code que l'agent a pu écrire : ils tournent dans le même enclos que lui, et ce qu'ils laissent derrière eux est effacé.
+//! Une commande qui échoue est relancée sur le code de départ, pour savoir ce que la tâche a cassé.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -19,7 +20,12 @@ use futures::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Request, Workcopy, passerelle::Gateway, relecture::Kind};
+use super::{
+    Request, Workcopy, depart,
+    echecs::{Blame, Constat, Failures},
+    passerelle::Gateway,
+    relecture::Kind,
+};
 use crate::{
     security::{
         self,
@@ -31,7 +37,7 @@ use crate::{
 };
 
 /// Au-delà, une commande est coupée : la relecture ne doit pas attendre un test bloqué.
-const PATIENCE: Duration = Duration::from_secs(20 * 60);
+pub(super) const PATIENCE: Duration = Duration::from_secs(20 * 60);
 /// Les dernières lignes gardées d'une commande.
 const LINES: usize = 200;
 
@@ -55,6 +61,16 @@ pub struct Run {
     pub outcome: Outcome,
     pub seconds: u64,
     pub output: Vec<String>,
+    /// À qui son échec est dû.
+    #[serde(default)]
+    pub blame: Option<Blame>,
+}
+
+impl Run {
+    /// Échoue, mais seulement pour des tests qui échouaient déjà.
+    pub fn innocent(&self) -> bool {
+        self.blame.as_ref().is_some_and(Blame::innocent)
+    }
 }
 
 /// Un constat de l'audit absent au départ.
@@ -96,7 +112,8 @@ impl Checks {
     pub fn worrying(&self) -> bool {
         !self.alerts.is_empty()
             || self.added.iter().any(|d| !d.flaws.is_empty())
-            || (self.runs.iter()).any(|r| !matches!(r.outcome, Outcome::Passed | Outcome::Stopped))
+            || (self.runs.iter())
+                .any(|r| !matches!(r.outcome, Outcome::Passed | Outcome::Stopped) && !r.innocent())
     }
 
     /// Une ligne pour la relecture.
@@ -106,11 +123,36 @@ impl Checks {
             1 => Some(format!("1 {one}")),
             n => Some(format!("{n} {more}")),
         };
-        let tests = match self.runs.iter().find(|r| r.outcome != Outcome::Passed) {
+        let blames = || self.runs.iter().filter_map(|r| r.blame.as_ref());
+        let accused = || {
+            blames()
+                .filter_map(Blame::tests)
+                .filter(|t| !t.broken.is_empty())
+        };
+        let count = accused().map(|t| t.broken.len()).sum();
+        let broken = if accused().all(|t| t.named()) {
+            many(
+                count,
+                "test cassé par la tâche",
+                "tests cassés par la tâche",
+            )
+        } else {
+            many(count, "échec dû à la tâche", "échecs dus à la tâche")
+        };
+        let mut bad = self.runs.iter().filter(|r| r.outcome != Outcome::Passed);
+        let worst = bad.clone().find(|r| !r.innocent()).or_else(|| bad.next());
+        let tests = match worst {
             _ if self.runs.is_empty() => "pas de test trouvé",
             None => "tests réussis",
             Some(run) => match run.outcome {
-                Outcome::Failed(_) => "tests en échec",
+                Outcome::Failed(_) => match &run.blame {
+                    Some(Blame::Broken) => "tests cassés par la tâche",
+                    Some(Blame::Tests(t)) if run.innocent() && !t.already.is_empty() => {
+                        "tests en échec, comme au départ"
+                    }
+                    Some(_) if run.innocent() => "tests instables",
+                    _ => "tests en échec",
+                },
                 Outcome::Stopped => "tests arrêtés",
                 Outcome::TimedOut => "tests trop longs",
                 _ => "tests non lancés",
@@ -118,7 +160,7 @@ impl Checks {
         };
         let flaws = self.added.iter().map(|d| d.flaws.len()).sum();
         [
-            Some(tests.to_owned()),
+            broken.or(Some(tests.to_owned())),
             many(
                 self.alerts.len(),
                 "alerte de sécurité",
@@ -147,6 +189,8 @@ pub enum Signal {
         request: Request,
         reply: oneshot::Sender<bool>,
     },
+    /// Ce qui est déjà trouvé. La comparaison avec le code de départ continue, et peut être arrêtée sans rien perdre.
+    Found(Box<Checks>),
     Done(Box<Checks>),
 }
 
@@ -173,7 +217,11 @@ pub fn start(copy: Workcopy, hosts: Vec<String>) -> Checking {
             Box::pin(async move { answer.await.unwrap_or(false) })
         };
         let net = || Net::open(&hosts, ask);
-        if let Err(error) = check(&copy, &mut checks, stopped, &tell, net) {
+        let show = |checks: &Checks| {
+            send.unbounded_send(Signal::Found(Box::new(checks.clone())))
+                .ok();
+        };
+        if let Err(error) = check(&copy, &mut checks, stopped, &tell, &show, net) {
             checks.error.get_or_insert(error);
         }
         send.unbounded_send(Signal::Done(Box::new(checks))).ok();
@@ -184,8 +232,9 @@ pub fn start(copy: Workcopy, hosts: Vec<String>) -> Checking {
 fn check(
     copy: &Workcopy,
     checks: &mut Checks,
-    stopped: oneshot::Receiver<()>,
+    mut stopped: oneshot::Receiver<()>,
     tell: &impl Fn(String),
+    show: &impl Fn(&Checks),
     net: impl FnOnce() -> Result<Net, String>,
 ) -> Result<(), String> {
     tell("Audit de sécurité".into());
@@ -207,14 +256,28 @@ fn check(
         return Ok(());
     }
     let net = net()?;
-    let ran = tokio::runtime::Builder::new_current_thread()
+    tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?
-        .block_on(run_all(copy, &net, commands, stopped, tell));
-    checks.runs = ran;
-    // Des tests écrivent (instantanés, rapports, verrous) : la relecture ne montre que le travail de l'agent.
-    for change in copy.changes_from(&snapshot)? {
+        .block_on(async {
+            let (runs, found) = run_all(copy, &net, commands, &mut stopped, tell).await;
+            checks.runs = runs;
+            let compared = depart::Comparison {
+                copy,
+                snapshot: &snapshot,
+                net: &net,
+                stopped: &mut stopped,
+                since: None,
+            };
+            compared.blame(checks, found, tell, show).await
+        })?;
+    restore(copy, &snapshot)
+}
+
+/// Des tests écrivent (instantanés, rapports, verrous) : la relecture ne montre que le travail de l'agent.
+pub(super) fn restore(copy: &Workcopy, snapshot: &str) -> Result<(), String> {
+    for change in copy.changes_from(snapshot)? {
         if change.kind != Kind::Unsupported {
             copy.refuse(&[(&change, None)])?;
         }
@@ -306,7 +369,7 @@ fn command(program: &str, args: &[&str]) -> Task {
 }
 
 /// Les commandes de test que la racine du projet permet, et l'installation des paquets s'il le faut.
-fn commands(root: &Path, ignores: impl Fn(&str) -> bool) -> Vec<Task> {
+pub(super) fn commands(root: &Path, ignores: impl Fn(&str) -> bool) -> Vec<Task> {
     let has = |name: &str| root.join(name).is_file();
     let named = |test: &dyn Fn(&str) -> bool| {
         security::walk(root).any(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(test))
@@ -400,14 +463,14 @@ fn leashed(label: &str, keeper: u32, launch: Vec<String>) -> Task {
     }
 }
 
-fn installs(task: &Task) -> bool {
+pub(super) fn installs(task: &Task) -> bool {
     task.args.iter().any(|a| a == "--ignore-scripts")
 }
 
 /// Le réseau des tests : une même passerelle pour toutes les commandes, qui ne redemande donc pas une adresse.
-struct Net {
+pub(super) struct Net {
     gateway: Gateway,
-    refused: Arc<Mutex<Vec<String>>>,
+    pub(super) refused: Arc<Mutex<Vec<String>>>,
 }
 
 impl Net {
@@ -439,17 +502,17 @@ async fn run_all(
     copy: &Workcopy,
     net: &Net,
     commands: Vec<Task>,
-    mut stopped: oneshot::Receiver<()>,
+    stopped: &mut oneshot::Receiver<()>,
     tell: &impl Fn(String),
-) -> Vec<Run> {
-    let mut runs: Vec<Run> = Vec::new();
+) -> (Vec<Run>, Vec<Constat>) {
+    let (mut runs, mut failures) = (Vec::new(), Vec::new());
     for task in commands {
         if installs(&task) && copy.dir.join("node_modules").is_dir() {
             continue;
         }
         tell(task.label.clone());
         let started = Instant::now();
-        let (outcome, output) = run(copy, net, &task, &mut stopped, PATIENCE).await;
+        let (outcome, output, failed) = run(copy, net, &task, stopped, PATIENCE).await;
         let stop = outcome == Outcome::Stopped || (installs(&task) && outcome != Outcome::Passed);
         // Une installation réussie ne dit rien d'utile.
         if stop || !installs(&task) {
@@ -458,13 +521,15 @@ async fn run_all(
                 outcome,
                 seconds: started.elapsed().as_secs(),
                 output,
+                blame: None,
             });
+            failures.push(failed);
         }
         if stop {
             break;
         }
     }
-    runs
+    (runs, failures)
 }
 
 /// Le programme à lancer pour `name`, s'il est installé.
@@ -484,16 +549,21 @@ fn program(name: &str, dir: &Path) -> Option<std::path::PathBuf> {
 }
 
 /// Lance `task` dans l'enclos de la copie, sans rien de l'agent : ni son programme, ni son jeton.
-async fn run(
+pub(super) async fn run(
     copy: &Workcopy,
     net: &Net,
     task: &Task,
     stopped: &mut oneshot::Receiver<()>,
     patience: Duration,
-) -> (Outcome, Vec<String>) {
+) -> (Outcome, Vec<String>, Constat) {
     let name = task.program.as_str();
+    let mut failures = Failures::of(name, &copy.dir);
     let Some(program) = program(name, &copy.dir) else {
-        return (Outcome::Missing(name.to_owned()), Vec::new());
+        return (
+            Outcome::Missing(name.to_owned()),
+            Vec::new(),
+            Constat::default(),
+        );
     };
     // Les outils de test qui surveillent les fichiers sans fin s'en abstiennent quand `CI` est là.
     let env = BTreeMap::from([("CI".to_owned(), "1".to_owned())]);
@@ -501,7 +571,7 @@ async fn run(
     enclosure.door = Some(net.gateway.door());
     let launch = match enclosure.launch(&program, &task.args, &env) {
         Ok(launch) => launch,
-        Err(why) => return (Outcome::Blocked(why), Vec::new()),
+        Err(why) => return (Outcome::Blocked(why), Vec::new(), Constat::default()),
     };
     // Rien de secret dans cet environnement : il peut passer par les arguments.
     let (first, rest) = launch.inline();
@@ -522,7 +592,13 @@ async fn run(
     };
     let (running, mut lines) = match task::run(&enclosed, &copy.dir) {
         Ok(started) => started,
-        Err(error) => return (Outcome::Blocked(error.to_string()), Vec::new()),
+        Err(error) => {
+            return (
+                Outcome::Blocked(error.to_string()),
+                Vec::new(),
+                Constat::default(),
+            );
+        }
     };
     let mut output = std::collections::VecDeque::new();
     let limit = tokio::time::sleep(patience);
@@ -531,6 +607,7 @@ async fn run(
         let halt = select(&mut *stopped, &mut limit);
         match select(lines.next(), halt).await {
             Either::Left((Some(Output::Line(line)), _)) => {
+                failures.feed(&line);
                 if output.len() == LINES {
                     output.pop_front();
                 }
@@ -557,14 +634,19 @@ async fn run(
         output.push(format!("Adresses refusées : {}", refused.join(", ")));
     }
     if output.iter().any(|l| l.contains("No module named pytest")) {
-        return (Outcome::Missing("pytest".into()), output);
+        return (
+            Outcome::Missing("pytest".into()),
+            output,
+            Constat::default(),
+        );
     }
-    (outcome, output)
+    let found = failures.end(outcome == Outcome::Passed);
+    (outcome, output, found)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::sh;
+    use super::super::{echecs::Tests, sh};
     use super::*;
     use std::path::PathBuf;
 
@@ -585,6 +667,11 @@ mod tests {
         fs::create_dir(&root).unwrap();
         for (name, text) in files {
             fs::write(root.join(name), text).unwrap();
+            #[cfg(unix)]
+            if text.starts_with("#!") {
+                use std::os::unix::fs::PermissionsExt as _;
+                fs::set_permissions(root.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+            }
         }
         sh(&root, &["init", "-q"]);
         sh(&root, &["add", "."]);
@@ -682,6 +769,7 @@ mod tests {
             outcome: Outcome::Passed,
             seconds: 1,
             output: Vec::new(),
+            blame: None,
         });
         assert!(!checks.worrying());
         checks.runs[0].outcome = Outcome::Failed(Some(1));
@@ -698,6 +786,40 @@ mod tests {
             checks.summary(),
             "tests en échec, 1 dépendance ajoutée ou changée, 2 failles connues"
         );
+        checks.added.clear();
+        let mut say = |blame| {
+            checks.runs[0].blame = Some(blame);
+            (checks.summary(), checks.worrying())
+        };
+        let a = || vec!["a".to_owned()];
+        let tests = |broken, already, unstable| {
+            Blame::Tests(Tests {
+                broken,
+                already,
+                unstable,
+                ..Tests::default()
+            })
+        };
+        let none = Vec::new;
+        for (blame, said, worrying) in [
+            (Blame::Broken, "tests cassés par la tâche", true),
+            (tests(a(), a(), a()), "1 test cassé par la tâche", true),
+            (
+                tests(none(), a(), a()),
+                "tests en échec, comme au départ",
+                false,
+            ),
+            (tests(none(), none(), a()), "tests instables", false),
+            (Blame::Unstable, "tests instables", false),
+            (Blame::Unclear("x".into()), "tests en échec", true),
+            (
+                tests(vec!["compilation : a".into()], none(), none()),
+                "1 échec dû à la tâche",
+                true,
+            ),
+        ] {
+            assert_eq!(say(blame), (said.to_owned(), worrying));
+        }
     }
 
     #[test]
@@ -752,7 +874,7 @@ mod tests {
             "echo $CI; echo sali > a.txt; echo x > rapport.xml; cat {}",
             outside.display()
         );
-        let (outcome, output) = go(&script, 20_000);
+        let (outcome, output, _) = go(&script, 20_000);
         assert!(
             matches!(outcome, Outcome::Failed(Some(_))),
             "{outcome:?} {output:?}"
@@ -778,7 +900,123 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(8));
         let absent = command("programme-absent", &[]);
         let (_keep, mut stopped) = oneshot::channel();
-        let (outcome, _) = runtime.block_on(run(&b.copy, &net, &absent, &mut stopped, PATIENCE));
+        let (outcome, ..) = runtime.block_on(run(&b.copy, &net, &absent, &mut stopped, PATIENCE));
         assert_eq!(outcome, Outcome::Missing("programme-absent".into()));
+    }
+
+    /// Un projet dont « a » échoue déjà : la tâche casse « b » et ajoute « c », qui échoue aussi. Un faux Gradle : aucun outil à
+    /// installer. Windows a le sien, dans `enclos_windows.rs`.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn what_the_task_broke_is_told_from_what_already_failed() {
+        let gradle = "#!/bin/sh\ncode=0; while read name good; do [ $good = oui ] || { echo \"T > $name FAILED\"; code=1; }; done < essais.txt\n[ -e target/cache ] && [ -e ../depart ] && echo 'T > emprunt FAILED'; exit $code\n";
+        let b = bench(&[
+            ("gradlew", gradle),
+            (".gitignore", "target/\n"),
+            ("essais.txt", "a non\nb oui\n"),
+        ]);
+        let tests = b.copy.dir.join("essais.txt");
+        fs::create_dir(b.copy.dir.join("target")).unwrap();
+        fs::write(b.copy.dir.join("target/cache"), "").unwrap();
+        let go = || {
+            let (_keep, stopped) = oneshot::channel();
+            let mut checks = Checks::default();
+            let net = || Net::open(&[], |_| Box::pin(std::future::ready(false)));
+            check(&b.copy, &mut checks, stopped, &|_| (), &|_| (), net).unwrap();
+            assert_eq!(checks.runs.len(), 1, "{checks:?}");
+            checks
+        };
+        let checks = go();
+        assert!(
+            checks.runs[0].innocent() && !checks.worrying(),
+            "{checks:?}"
+        );
+
+        let after = "a non\nb non\nc non\n";
+        fs::write(&tests, after).unwrap();
+        let blame = go().runs[0].blame.clone().unwrap();
+        let found = blame.tests().unwrap();
+        assert_eq!(found.broken, ["T > b", "T > c"], "{blame:?}");
+        assert_eq!(found.already, ["T > a"]);
+        // La copie est rendue telle quelle.
+        assert_eq!(fs::read_to_string(&tests).unwrap(), after);
+        assert!(b.copy.dir.join("target/cache").is_file());
+        assert!(!b.copy.dir.join("../depart").exists());
+
+        // Même après une reprise : le départ reste celui de la tâche.
+        let change = b.copy.changes().unwrap().remove(0);
+        let root = b.copy.dir.join("../../projet");
+        b.copy.take(&root, &[(&change, None)], false).unwrap();
+        assert_eq!(go().runs[0].blame, Some(blame));
+    }
+
+    /// Cargo confond deux copies d'un même projet qui partagent leur `target` : il relancerait les tests de l'autre.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn cargo_never_mixes_the_two_codes() {
+        if super::super::outils::on_path("cargo").is_none() {
+            return;
+        }
+        let code = |b: u8| {
+            format!(
+                "#[test]\nfn a() {{ assert_eq!(1, 2); }}\n#[test]\nfn b() {{ assert_eq!(1, {b}); }}\n"
+            )
+        };
+        let b = bench(&[
+            (
+                "Cargo.toml",
+                "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n[lib]\npath=\"x.rs\"\n",
+            ),
+            (".gitignore", "target\nCargo.lock\n"),
+            ("x.rs", &code(1)),
+        ]);
+        fs::write(b.copy.dir.join("x.rs"), code(3)).unwrap();
+        for _ in 0..2 {
+            let (_keep, stopped) = oneshot::channel();
+            let mut checks = Checks::default();
+            let net = || Net::open(&[], |_| Box::pin(std::future::ready(false)));
+            check(&b.copy, &mut checks, stopped, &|_| (), &|_| (), net).unwrap();
+            let blame = checks.runs[0].blame.as_ref().unwrap();
+            let found = blame.tests().unwrap();
+            assert_eq!(
+                (&found.broken[..], &found.already[..]),
+                (&["b".to_owned()][..], &["a".to_owned()][..]),
+                "{checks:#?}"
+            );
+        }
+        assert!(!b.copy.dir.join("../depart-target").exists());
+    }
+
+    /// Un test qui réussit une fois sur deux, puis un départ hors d'état.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn an_unstable_test_is_replayed_until_it_shows() {
+        // Le fichier ignoré `tour` survit d'un passage à l'autre dans la copie : le test y échoue aux passages impairs.
+        let gradle = "#!/bin/sh\n. ./essai.sh\n";
+        let b = bench(&[
+            ("gradlew", gradle),
+            (".gitignore", "tour\n"),
+            ("essai.sh", "exit 0\n"),
+        ]);
+        let go = |script: &str| {
+            fs::write(b.copy.dir.join("essai.sh"), script).unwrap();
+            let (_keep, stopped) = oneshot::channel();
+            let (mut checks, shown) = (Checks::default(), std::cell::RefCell::new(Vec::new()));
+            let net = || Net::open(&[], |_| Box::pin(std::future::ready(false)));
+            let show = |c: &Checks| shown.borrow_mut().push(c.runs[0].blame.clone());
+            check(&b.copy, &mut checks, stopped, &|_| (), &show, net).unwrap();
+            (checks.runs[0].blame.clone().unwrap(), shown.into_inner())
+        };
+        let flaky = "echo x >> tour; [ $(($(wc -l < tour) % 2)) = 0 ] && exit 0\necho 'T > a FAILED'; exit 1\n";
+        let (blame, shown) = go(flaky);
+        assert_eq!(blame.tests().unwrap().unstable, ["T > a"], "{blame:?}");
+        // Montré tout de suite, puis accusé, puis disculpé.
+        assert_eq!(shown[0], None);
+        assert!(shown[1].as_ref().unwrap().accuses());
+        let (blame, _) = go("echo 'T > a FAILED'; exit 1\n");
+        assert_eq!(blame.tests().unwrap().broken, ["T > a"]);
+        // Le départ n'est pas rejoué à chaque contrôle : ses résultats sont gardés.
+        let kept = fs::read_to_string(b.copy.dir.join("../depart.json")).unwrap();
+        assert_eq!(kept.matches("\"passed\":true").count(), depart::REPLAYS + 1);
     }
 }

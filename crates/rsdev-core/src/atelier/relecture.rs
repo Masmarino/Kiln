@@ -203,6 +203,22 @@ fn is_text(content: &Option<Content>) -> bool {
     })
 }
 
+/// Donne la date `at` à tous les fichiers de `dir`.
+fn date(dir: &Path, at: std::time::SystemTime) -> std::io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let (entry, path) = entry.map(|e| (e.file_type(), e.path()))?;
+        if entry.as_ref().is_ok_and(|kind| kind.is_dir()) {
+            date(&path, at)?;
+        } else if entry?.is_file() {
+            // Un fichier en lecture seule garde sa date : il sera recompilé.
+            if let Ok(file) = fs::File::options().write(true).open(&path) {
+                file.set_modified(at)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Des lignes qui ne disent rien : vides, ou de simples accolades.
 fn hollow(lines: &[&[u8]]) -> bool {
     !(lines.iter().copied().flatten()).any(|b| b.is_ascii_alphanumeric() || !b.is_ascii())
@@ -446,12 +462,42 @@ impl Workcopy {
     /// Sort un état du suivi dans un dossier jetable.
     pub(super) fn export(&self, state: &str) -> Result<tempfile::TempDir, String> {
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        self.export_to(state, dir.path())?;
+        Ok(dir)
+    }
+
+    fn export_to(&self, state: &str, dir: &Path) -> Result<(), String> {
         let index = tempfile::tempdir().map_err(|e| e.to_string())?;
         let index = index.path().join("index");
         self.track_with(&["read-tree", state], None, Some(&index))?;
-        let prefix = format!("--prefix={}/", dir.path().display());
+        let prefix = format!("--prefix={}/", dir.display());
         self.track_with(&["checkout-index", "--all", &prefix], None, Some(&index))?;
-        Ok(dir)
+        Ok(())
+    }
+
+    /// Refait à côté le projet tel qu'il était au départ de la tâche, avant toute reprise. Il partage les dossiers de l'agent,
+    /// donc ses paquets déjà téléchargés. `since` : la date à donner à ses fichiers.
+    pub(super) fn departure(&self, since: Option<std::time::SystemTime>) -> Result<Self, String> {
+        let first = self.track(&["rev-list", "--max-parents=0", "HEAD"])?;
+        let place = self.place.join("depart");
+        // Laissé par un Kiln coupé en plein contrôle.
+        if place.symlink_metadata().is_ok() {
+            fs::remove_dir_all(&place).map_err(|e| e.to_string())?;
+        }
+        let start = Self {
+            dir: place.join("copie"),
+            place: self.place.clone(),
+        };
+        fs::create_dir_all(&start.dir).map_err(|e| e.to_string())?;
+        self.export_to(String::from_utf8_lossy(&first).trim(), &start.dir)?;
+        if let Some(since) = since {
+            date(&start.dir, since).map_err(|e| e.to_string())?;
+        }
+        // Un dépôt, comme dans la copie : des tests s'en servent.
+        super::git(&start.dir, &["init", "--quiet"], None)?;
+        super::git(&start.dir, &["add", "--all"], None)?;
+        super::git(&start.dir, &[&AUTHOR[..], &super::FIRST[..]].concat(), None)?;
+        Ok(start)
     }
 
     /// Git ignore ce chemin dans la copie.
