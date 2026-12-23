@@ -189,6 +189,20 @@ fn key(name: &str, line: bool) -> String {
     moving.replace_all(name, "").trim().to_owned()
 }
 
+/// Les débuts de chemin à retirer. Sous Windows, Gradle écrit `C:\a\`, Node `C:/a/` et Maven `/C:/a/`.
+fn roots(root: &str) -> Vec<String> {
+    let root = root.strip_prefix(r"\\?\").unwrap_or(root);
+    if !root.contains('\\') {
+        return vec![format!("{root}/")];
+    }
+    let slashed = root.replace('\\', "/");
+    vec![
+        format!("{root}\\"),
+        format!("/{slashed}/"),
+        format!("{slashed}/"),
+    ]
+}
+
 /// Une ligne qui a l'air de dire un échec, quel que soit l'outil.
 fn suspect(line: &str) -> Option<&str> {
     static BAD: LazyLock<Regex> = LazyLock::new(|| {
@@ -253,8 +267,8 @@ enum Tool {
 /// Relève les échecs au fil de la sortie.
 pub(super) struct Failures {
     tool: Tool,
-    /// Le dossier du projet, qui n'est pas le même d'un passage à l'autre.
-    root: String,
+    /// Le dossier du projet, qui n'est pas le même d'un passage à l'autre, sous toutes ses écritures.
+    roots: Vec<String>,
     names: Vec<String>,
     lines: Vec<String>,
     ran: bool,
@@ -276,7 +290,7 @@ impl Failures {
         };
         Self {
             tool,
-            root: format!("{}{}", root.display(), std::path::MAIN_SEPARATOR),
+            roots: roots(&root.to_string_lossy()),
             names: Vec::new(),
             lines: Vec::new(),
             ran: false,
@@ -284,7 +298,7 @@ impl Failures {
     }
 
     pub(super) fn feed(&mut self, line: &str) {
-        let line = &line.replace(&self.root, "");
+        let line = &(self.roots.iter()).fold(line.to_owned(), |line, root| line.replace(root, ""));
         self.ran |= tally(line);
         if self.lines.len() < NAMES {
             let line = suspect(line).map(|l| l.chars().take(200).collect());
@@ -639,6 +653,34 @@ mod tests {
         let said = |n: u8| read("npm", &format!("AssertionError [ERR]: {n} == 2"));
         assert!(judge(&[said(1)], &[said(1)]).innocent());
         assert!(judge(&[said(1)], &[said(3)]).accuses());
+    }
+
+    /// La même erreur dans la copie et au départ, sous chaque écriture d'un chemin de Windows.
+    #[test]
+    fn a_project_is_recognised_wherever_it_is() {
+        let seen = |root: &str, line: &str| {
+            let mut failures = Failures::of("mvn", Path::new(root));
+            failures.feed(line);
+            failures.end(false)
+        };
+        let error = "src/A.java:[2,33] cannot find symbol";
+        for (copy, start) in [
+            (
+                format!("[ERROR] /C:/t 1/copie/{error}"),
+                format!("[ERROR] /C:/t 1/depart/copie/{error}"),
+            ),
+            (
+                r"C:\t 1\copie\A.java:2: error: non".to_owned(),
+                r"C:\t 1\depart\copie\A.java:7: error: non".to_owned(),
+            ),
+        ] {
+            for prefix in ["", r"\\?\"] {
+                let now = seen(&format!(r"{prefix}C:\t 1\copie"), &copy);
+                let before = seen(&format!(r"{prefix}C:\t 1\depart\copie"), &start);
+                assert_eq!(now.names.len(), 1, "{now:?}");
+                assert!(judge(&[now], &[before]).innocent(), "{copy}");
+            }
+        }
     }
 
     fn cargo(names: &[&str]) -> Constat {
