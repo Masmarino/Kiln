@@ -39,7 +39,6 @@ pub(super) enum GitChoice {
     PluginRun,
     AssistantConsent,
     AssistantSetup,
-    Update,
     /// Un module du projet à montrer dans l'arbre (la clé est son chemin).
     Module,
     /// Un modèle à créer dans ce dossier (la clé est son identifiant).
@@ -575,7 +574,6 @@ impl Workspace {
             GitChoice::Plugin => return self.plugin_chosen(key, window, cx),
             GitChoice::PluginRun => return self.run_plugin_chosen(key, cx),
             GitChoice::AssistantConsent => return self.assistant_consent(key, window, cx),
-            GitChoice::Update => return self.update_chosen(key, window, cx),
             GitChoice::Module => return self.reveal_in_tree(Path::new(key), cx),
             GitChoice::Template(ref dir) => {
                 if let Some(chosen) = super::templates::Chosen::from_id(key) {
@@ -600,7 +598,6 @@ impl Workspace {
             | GitChoice::PluginRun
             | GitChoice::AssistantConsent
             | GitChoice::AssistantSetup
-            | GitChoice::Update
             | GitChoice::Module
             | GitChoice::Template(_) => unreachable!(),
             GitChoice::MergeHow => return self.run_merge(key, window, cx),

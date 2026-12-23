@@ -6,7 +6,7 @@
 //! la même équipe Apple que celle de l'application en place. Sans aucune des deux (clé non créée, application signée
 //! « ad hoc »), rien ne s'installe tout seul : l'archive est seulement téléchargée.
 
-use std::io::Read as _;
+use std::io::{Read as _, Write as _};
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
@@ -384,11 +384,21 @@ fn digest(file: &Path) -> Result<String, String> {
         .collect())
 }
 
-/// Télécharge `name` de la publication dans `dir` : par `gh` (dépôt privé), sinon par son adresse publique.
-fn fetch(release: &Release, name: &str, dir: &Path) -> Result<PathBuf, String> {
+/// Télécharge `name` de la publication dans `dir` : par son adresse publique, sinon par `gh` (dépôt privé).
+/// `progress` reçoit le nombre d'octets arrivés.
+fn fetch(
+    release: &Release,
+    name: &str,
+    dir: &Path,
+    progress: &dyn Fn(u64),
+) -> Result<PathBuf, String> {
     let target = dir.join(name);
     if !safe_name(name) {
         return Err(format!("Nom de fichier refusé : {name}"));
+    }
+    let public = fetch_public(release, name, &target, progress);
+    if public.is_ok() {
+        return Ok(target);
     }
     let slug = slug(REPOSITORY).ok_or("dépôt des publications inconnu")?;
     let by_gh = crate::lsp::find_program("gh").map(|gh| {
@@ -413,6 +423,15 @@ fn fetch(release: &Release, name: &str, dir: &Path) -> Result<PathBuf, String> {
     {
         return Ok(target);
     }
+    public.map(|()| target)
+}
+
+fn fetch_public(
+    release: &Release,
+    name: &str,
+    target: &Path,
+    progress: &dyn Fn(u64),
+) -> Result<(), String> {
     let url = release
         .urls
         .iter()
@@ -429,16 +448,26 @@ fn fetch(release: &Release, name: &str, dir: &Path) -> Result<PathBuf, String> {
         .get(url)
         .call()
         .map_err(|e| format!("Téléchargement interrompu : {e}"))?;
-    let mut file = std::fs::File::create(&target).map_err(|e| e.to_string())?;
+    let mut file = std::fs::File::create(target).map_err(|e| e.to_string())?;
     let mut reader = std::io::Read::take(response.body_mut().as_reader(), 1 << 30);
-    std::io::copy(&mut reader, &mut file)
-        .map_err(|e| format!("Téléchargement interrompu : {e}"))?;
-    Ok(target)
+    let cut = |e: std::io::Error| format!("Téléchargement interrompu : {e}");
+    let mut chunk = vec![0; 64 * 1024];
+    let mut done = 0;
+    loop {
+        let read = reader.read(&mut chunk).map_err(cut)?;
+        if read == 0 {
+            return Ok(());
+        }
+        file.write_all(&chunk[..read]).map_err(cut)?;
+        done += read as u64;
+        progress(done);
+    }
 }
 
 /// Télécharge l'archive d'une publication dans `dir` et la vérifie : contre le manifeste signé si l'application a une
-/// clé, sinon contre son empreinte. L'archive refusée est supprimée.
-pub fn download(release: &Release, dir: &Path) -> Result<Package, String> {
+/// clé, sinon contre son empreinte. L'archive refusée est supprimée ; déjà là et bonne, elle n'est pas téléchargée de
+/// nouveau. `progress` reçoit le pourcentage.
+pub fn download(release: &Release, dir: &Path, progress: &dyn Fn(u8)) -> Result<Package, String> {
     let archive = release
         .archive
         .as_deref()
@@ -451,15 +480,24 @@ pub fn download(release: &Release, dir: &Path) -> Result<Package, String> {
             .manifest
             .as_deref()
             .ok_or("la publication n'a pas de manifeste signé")?;
-        let text =
-            std::fs::read_to_string(fetch(release, name, dir)?).map_err(|e| e.to_string())?;
+        let text = std::fs::read_to_string(fetch(release, name, dir, &|_| {})?)
+            .map_err(|e| e.to_string())?;
         let manifest = verify_manifest(&text, PUBLIC_KEY, CURRENT)?;
         if manifest.file != archive {
             return Err("le manifeste signé désigne une autre archive".into());
         }
         Some(manifest)
     };
-    let path = fetch(release, archive, dir)?;
+    let kept = dir.join(archive);
+    let path = match &expected {
+        Some(manifest) if digest(&kept).is_ok_and(|sha| sha == manifest.sha256) => kept,
+        _ => {
+            let size = expected.as_ref().map_or(0, |m| m.size);
+            fetch(release, archive, dir, &|done| {
+                progress((done * 100).checked_div(size).unwrap_or(0).min(100) as u8);
+            })?
+        }
+    };
     let checked = match &expected {
         Some(manifest) => {
             let size = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
@@ -474,7 +512,7 @@ pub fn download(release: &Release, dir: &Path) -> Result<Package, String> {
                 .sha256
                 .as_deref()
                 .ok_or("la publication n'a pas d'empreinte")?;
-            verify(&path, &fetch(release, sha, dir)?)
+            verify(&path, &fetch(release, sha, dir, &|_| {})?)
         }
     };
     if let Err(error) = checked {
@@ -490,6 +528,20 @@ pub fn download(release: &Release, dir: &Path) -> Result<Package, String> {
         signed: expected.is_some(),
         file: path,
     })
+}
+
+/// Efface de `dir` les paquets des versions passées, sauf `keep`.
+pub fn tidy(dir: &Path, keep: &Path) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        let package = [".zip", ".msi", ".deb", ".rpm", ".sha256"]
+            .iter()
+            .any(|end| name.ends_with(end));
+        if name.starts_with("kiln") && package && path != keep {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 /// Ce que la mise à jour remplacerait : `Kiln.app` sur Mac, le dossier d'installation ailleurs. `None` pour un Kiln
@@ -528,6 +580,17 @@ pub fn signing_team(app: &Path) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Sous Linux, où le paquet se pose avec les droits d'administrateur : la commande qui l'installe.
+pub fn command(package: &Package) -> Option<String> {
+    let tool = match Target::current() {
+        Target::Deb(_) => "apt",
+        Target::Rpm(_) => "dnf",
+        Target::Mac | Target::Windows => return None,
+    };
+    let file = package.file.display().to_string().replace('\'', r"'\''");
+    Some(format!("sudo {tool} install '{file}'"))
+}
+
 /// Ce paquet peut-il remplacer `app` tout seul ? Sinon, pourquoi.
 pub fn installable(package: &Package, app: &Path) -> Result<(), String> {
     match Target::current() {
@@ -546,16 +609,10 @@ pub fn installable(package: &Package, app: &Path) -> Result<(), String> {
                 ));
             }
         }
-        Target::Deb(_) => {
+        Target::Deb(_) | Target::Rpm(_) => {
             return Err(format!(
-                "installez-le avec : sudo apt install {}",
-                package.file.display()
-            ));
-        }
-        Target::Rpm(_) => {
-            return Err(format!(
-                "installez-le avec : sudo dnf install {}",
-                package.file.display()
+                "installez-le avec : {}",
+                command(package).unwrap_or_default()
             ));
         }
         Target::Windows if !package.signed => {
@@ -761,6 +818,25 @@ mod tests {
         assert_eq!(installed_at(&exe, Target::Windows), None);
         std::fs::write(dir.path().join("PAQUET"), "msi").unwrap();
         assert_eq!(installed_at(&exe, Target::Windows), Some(dir.path().into()));
+    }
+
+    #[test]
+    fn only_the_packages_of_past_versions_are_tidied() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str| dir.path().join(name);
+        for name in [
+            "Kiln-v1.zip",
+            "Kiln-v2.zip",
+            "installation.log",
+            "autre.zip",
+        ] {
+            std::fs::write(file(name), "").unwrap();
+        }
+        tidy(dir.path(), &file("Kiln-v2.zip"));
+        assert!(!file("Kiln-v1.zip").exists());
+        for name in ["Kiln-v2.zip", "installation.log", "autre.zip"] {
+            assert!(file(name).exists(), "{name}");
+        }
     }
 
     #[test]

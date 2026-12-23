@@ -267,7 +267,7 @@ pub(super) fn commands() -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
         entry("Kiln : chercher une mise à jour", "", CheckUpdate),
         entry("Kiln : installer la mise à jour prête", "", InstallUpdate),
         entry(
-            "Kiln : activer ou couper la recherche de mise à jour au démarrage",
+            "Kiln : activer ou couper la recherche régulière des mises à jour",
             "",
             ToggleUpdateCheck,
         ),
