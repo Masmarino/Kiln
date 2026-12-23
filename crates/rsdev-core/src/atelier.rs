@@ -8,6 +8,8 @@
 //! pas : lancer Git dans la copie obéirait à une configuration qu'il a pu écrire, donc hors de l'enclos.
 
 pub mod controles;
+mod depart;
+pub mod echecs;
 pub mod enclos;
 pub mod outils;
 pub mod passerelle;

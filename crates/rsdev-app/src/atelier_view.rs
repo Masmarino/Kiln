@@ -18,6 +18,7 @@ use gpui_kit::*;
 use rsdev_core::atelier::{
     Agent, Request, Workcopy,
     controles::{self, Added, Checks, Outcome, Run},
+    echecs::Blame,
     outils::{self, Missing},
     taches::{self, Line, Record, Remark, Signal, State},
 };
@@ -65,7 +66,18 @@ struct Checking {
     step: String,
     asked: Asked,
     stop: Option<oneshot::Sender<()>>,
+    /// L'audit et les tests sont finis : il ne reste qu'à comparer avec le code de départ.
+    found: bool,
+    /// Ce qu'on a demandé sans attendre la fin.
+    then: Option<Then>,
     _reading: Task<()>,
+}
+
+/// Un geste qui attend que la copie soit remise en ordre.
+enum Then {
+    Review,
+    /// La demande à l'agent, et ce qu'on en montre.
+    Follow(String, String),
 }
 
 /// Les fichiers changés, avec leurs lignes ajoutées et retirées.
@@ -120,11 +132,109 @@ fn broken(run: &Run) -> String {
     let output: Vec<String> = (run.output[from..].iter())
         .map(|line| format!("    {line}"))
         .collect();
+    let names = |names: &[String]| {
+        let shown = names.iter().take(50).map(|name| format!("- {name}\n"));
+        let more = names.len().saturating_sub(50);
+        let more = (more > 0).then(|| format!("- et {more} autres\n"));
+        shown.chain(more).collect::<String>()
+    };
+    let mut told = String::new();
+    if let Some(tests) = run.blame.as_ref().and_then(Blame::tests) {
+        let aside = if tests.broken.is_empty() {
+            ""
+        } else {
+            ", laisse-les de côté"
+        };
+        for (said, list) in [
+            (
+                "Ces échecs viennent de tes changements".to_owned(),
+                &tests.broken,
+            ),
+            (
+                "Ces tests ne tournaient pas avant ta tâche, le code ne compilait pas".to_owned(),
+                &tests.idle,
+            ),
+            (
+                format!("Ceux-ci étaient déjà là avant ta tâche{aside}"),
+                &tests.already,
+            ),
+            (
+                format!("Ceux-ci sont instables, ils réussissent une fois sur l'autre{aside}"),
+                &tests.unstable,
+            ),
+        ] {
+            if !list.is_empty() {
+                told += &format!("{said} :\n{}\n", names(list));
+            }
+        }
+    }
     format!(
-        "La commande `{}` échoue après tes changements. Trouve pourquoi et corrige. La fin de sa sortie :\n\n{}",
+        "La commande `{}` échoue après tes changements. Trouve pourquoi et corrige.\n\n{told}La fin de sa sortie :\n\n{}",
         run.command,
         output.join("\n")
     )
+}
+
+/// Au-delà, on compte sans énumérer.
+const SHOWN: usize = 12;
+
+/// Ce que la comparaison avec le code de départ a donné, puis les tests de chaque sorte.
+fn verdict(blame: &Blame) -> (String, Vec<(&'static str, &[String])>) {
+    let tests = match blame {
+        Blame::Tests(tests) => tests,
+        other => {
+            let said = match other {
+                Blame::Broken => {
+                    "Cassé par la tâche : la commande n'échouait pas au départ.".into()
+                }
+                Blame::Unstable => {
+                    "Instable : la commande réussit une fois sur l'autre, sur le même code.".into()
+                }
+                Blame::Unclear(why) => {
+                    format!("Cassé par la tâche ou non ? Kiln ne sait pas : {why}.")
+                }
+                Blame::Tests(_) => String::new(),
+            };
+            return (said, Vec::new());
+        }
+    };
+    let named = tests.named();
+    let [broken, already, unstable, idle] = if named {
+        [
+            ("test cassé par la tâche", "tests cassés par la tâche"),
+            ("test échouait déjà", "tests échouaient déjà"),
+            ("test instable", "tests instables"),
+            (
+                "test ne tournait pas au départ, le code n'y compilait pas",
+                "tests ne tournaient pas au départ, le code n'y compilait pas",
+            ),
+        ]
+    } else {
+        [
+            ("échec dû à la tâche", "échecs dus à la tâche"),
+            ("échec déjà là au départ", "échecs déjà là au départ"),
+            ("échec instable", "échecs instables"),
+            (
+                "test ne tournait pas au départ",
+                "tests ne tournaient pas au départ",
+            ),
+        ]
+    };
+    let kinds: Vec<_> = [
+        ("Cassé", broken, &tests.broken),
+        ("Ne tournait pas", idle, &tests.idle),
+        ("Échouait déjà", already, &tests.already),
+        ("Instable", unstable, &tests.unstable),
+    ]
+    .into_iter()
+    .filter(|(_, _, names)| !names.is_empty())
+    .collect();
+    let said: Vec<String> = kinds
+        .iter()
+        .map(|(_, (one, more), names)| many(names.len(), one, more))
+        .collect();
+    let lists = kinds.into_iter().map(|(kind, _, names)| (kind, &names[..]));
+    (said.join(", "), lists.collect())
 }
 
 impl Atelier {
@@ -511,6 +621,12 @@ impl Atelier {
                                 this.call(&title, cx);
                             }
                         }
+                        controles::Signal::Found(checks) => {
+                            if let Some(checking) = this.controls.get_mut(&key) {
+                                checking.found = true;
+                            }
+                            this.keep(&key, *checks);
+                        }
                         controles::Signal::Done(checks) => this.controlled(&key, *checks, cx),
                     }
                     cx.notify();
@@ -526,6 +642,8 @@ impl Atelier {
                 step: "Contrôles".into(),
                 asked: VecDeque::new(),
                 stop: Some(stop),
+                found: false,
+                then: None,
                 _reading: reading,
             },
         );
@@ -535,23 +653,62 @@ impl Atelier {
 
     fn controlled(&mut self, id: &str, checks: Checks, cx: &mut Context<Self>) {
         // La tâche de lecture est celle qui nous appelle : elle finit seule, on ne la coupe pas.
-        if let Some(checking) = self.controls.remove(id) {
+        let then = self.controls.remove(id).and_then(|checking| {
             checking._reading.detach();
+            checking.then
+        });
+        let summary = checks.summary();
+        self.keep(id, checks);
+        match then {
+            Some(Then::Review) => self.review(id, cx),
+            Some(Then::Follow(text, shown)) => {
+                self.follow(id, &text, &shown, cx);
+            }
+            None => {
+                if let Some(record) = self.records.iter().find(|r| r.id == id) {
+                    cx.emit(AtelierEvent::Notice(format!(
+                        "Atelier : « {} » est à relire, {summary}",
+                        record.title(),
+                    )));
+                }
+            }
         }
+    }
+
+    fn keep(&mut self, id: &str, checks: Checks) {
         let Some(record) = self.records.iter_mut().find(|r| r.id == id) else {
             return;
         };
-        cx.emit(AtelierEvent::Notice(format!(
-            "Atelier : « {} » est à relire, {}",
-            record.title(),
-            checks.summary()
-        )));
         record.checks = Some(checks);
         if let Some(store) = &self.store
             && let Err(error) = record.save(store)
         {
             self.error = Some(format!("Contrôles non enregistrés : {error}").into());
         }
+    }
+
+    /// Fait `then` tout de suite, ou dès que la comparaison en cours, arrêtée ici, a rendu la copie.
+    fn soon(&mut self, id: &str, then: Then, cx: &mut Context<Self>) {
+        if let Some(checking) = self.controls.get_mut(id) {
+            if checking.found {
+                checking.stop = None;
+                checking.asked.clear();
+                checking.then = Some(then);
+            }
+        } else {
+            match then {
+                Then::Review => self.review(id, cx),
+                Then::Follow(text, shown) => {
+                    self.follow(id, &text, &shown, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Les tests remettent la copie en ordre à la fin : on n'y touche pas en même temps, sauf à pouvoir les arrêter.
+    fn held(&self, id: &str) -> bool {
+        self.controls.get(id).is_some_and(|c| !c.found)
     }
 
     /// Lit ce que l'agent a changé, hors du fil de l'interface. `done` : la tâche vient de finir, on contrôle.
@@ -670,7 +827,7 @@ impl Atelier {
         let changes = self.changes.get(&record.id).map_or(0, Vec::len);
         let text = match &record.state {
             _ if asked => "Attend votre accord".to_owned(),
-            _ if self.controls.contains_key(&record.id) => "Contrôles en cours".to_owned(),
+            _ if self.held(&record.id) => "Contrôles en cours".to_owned(),
             State::Running => format!(
                 "En cours, {}",
                 duration(taches::now().saturating_sub(record.started))
@@ -928,7 +1085,7 @@ impl Atelier {
         let (good, result) = match &run.outcome {
             Outcome::Passed => (Some(true), format!("{} : réussis en {time}", run.command)),
             Outcome::Failed(Some(code)) => (
-                Some(false),
+                (!run.innocent()).then_some(false),
                 format!("{} : échec, code {code}, en {time}", run.command),
             ),
             Outcome::Failed(None) => (Some(false), format!("{} : interrompue", run.command)),
@@ -951,7 +1108,7 @@ impl Atelier {
                 .outline()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let shown = format!("Corriger l'échec de {}", run.command);
-                    this.follow(&id, &broken(&run), &shown, cx);
+                    this.soon(&id, Then::Follow(broken(&run), shown), cx);
                 }))
         });
         let key = (id.to_owned(), ix);
@@ -978,6 +1135,11 @@ impl Atelier {
                         )
                     }),
             )
+            .children(
+                run.blame
+                    .as_ref()
+                    .map(|blame| Self::render_blame(blame, cx)),
+            )
             .when(open, |d| {
                 d.child(
                     v_flex()
@@ -994,6 +1156,46 @@ impl Atelier {
                         })),
                 )
             })
+    }
+
+    /// Les tests que la tâche a cassés, et ceux qui échouaient déjà.
+    fn render_blame(blame: &Blame, cx: &App) -> Div {
+        let (said, kinds) = verdict(blame);
+        v_flex()
+            .pl(px(24.))
+            .gap_1()
+            .text_sm()
+            .child(said)
+            .children((kinds.into_iter()).flat_map(|(kind, names)| {
+                let more = names.len().saturating_sub(SHOWN);
+                let lines = names.iter().take(SHOWN).map(|name| {
+                    let color = if kind == "Cassé" {
+                        cx.theme().warning
+                    } else {
+                        cx.theme().muted_foreground
+                    };
+                    h_flex()
+                        .gap_2()
+                        .items_start()
+                        .text_xs()
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .w(px(104.))
+                                .text_color(color)
+                                .child(kind),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .font_family(MONO)
+                                .child(name.clone()),
+                        )
+                });
+                let more = (more > 0).then(|| Self::note(format!("et {more} autres"), cx));
+                lines.chain(more).collect::<Vec<_>>()
+            }))
     }
 
     fn render_added(added: &Added, cx: &App) -> Div {
@@ -1021,29 +1223,40 @@ impl Atelier {
 
     /// Les contrôles : en cours, ou ce qu'ils ont trouvé.
     fn render_checks(&self, record: &Record, cx: &mut Context<Self>) -> Option<Div> {
-        /// Au-delà, on compte sans énumérer.
-        const SHOWN: usize = 12;
         let id = record.id.clone();
+        let mut progress = None;
+        let mut comparing = false;
         if let Some(checking) = self.controls.get(&id) {
-            return Some(
-                h_flex()
-                    .gap_3()
-                    .child(Self::note(format!("En cours : {}", checking.step), cx))
-                    .child(
-                        Button::new("atelier-stop-checks")
-                            .label("Arrêter les contrôles")
-                            .xsmall()
-                            .outline()
-                            .disabled(checking.stop.is_none())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(checking) = this.controls.get_mut(&id) {
-                                    checking.stop = None;
-                                    checking.asked.clear();
-                                }
-                                cx.notify();
-                            })),
-                    ),
+            let (id, step) = (id.clone(), &checking.step);
+            let step = match &checking.then {
+                Some(_) => "Arrêt de la comparaison…".to_owned(),
+                None => format!("En cours : {step}"),
+            };
+            comparing = checking.found;
+            progress = Some(
+                h_flex().gap_3().child(Self::note(step, cx)).child(
+                    Button::new("atelier-stop-checks")
+                        .label(if comparing {
+                            "Arrêter la comparaison"
+                        } else {
+                            "Arrêter les contrôles"
+                        })
+                        .xsmall()
+                        .outline()
+                        .disabled(checking.stop.is_none())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(checking) = this.controls.get_mut(&id) {
+                                checking.stop = None;
+                                checking.asked.clear();
+                            }
+                            cx.notify();
+                        })),
+                ),
             );
+        }
+        // Sans rien de trouvé encore, ou avec les résultats d'un contrôle précédent : l'étape seule.
+        if progress.is_some() && !comparing {
+            return progress;
         }
         let again = |label: &'static str, cx: &mut Context<Self>| {
             Button::new("atelier-check")
@@ -1136,7 +1349,10 @@ impl Atelier {
                 .child(packages)
                 .children(added.iter().take(SHOWN).map(|d| Self::render_added(d, cx)))
                 .children(more_added)
-                .child(h_flex().child(again("Relancer les contrôles", cx))),
+                .child(match progress {
+                    Some(progress) => progress,
+                    None => h_flex().child(again("Relancer les contrôles", cx)),
+                }),
         )
     }
 
@@ -1276,11 +1492,10 @@ impl Atelier {
                                     .label("Relire")
                                     .small()
                                     .primary()
-                                    // Les tests remettent la copie en ordre à la fin : pas en même temps.
-                                    .disabled(self.controls.contains_key(&id))
-                                    .on_click(
-                                        cx.listener(move |this, _, _, cx| this.review(&review, cx)),
-                                    ),
+                                    .disabled(self.held(&id))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.soon(&review, Then::Review, cx)
+                                    })),
                             )
                             .child(Self::note(
                                 "Dans la copie, pas encore dans votre projet.",
@@ -1469,10 +1684,11 @@ impl Render for Atelier {
 mod tests {
     // Pas de `super::*` : il ramènerait la macro `test` de GPUI, que `#[test]` appellerait en boucle.
     use super::{
-        Agent, Atelier, AtelierEvent, Checking, Checks, Line, Reply, Request, Running, Signal,
-        State, duration, outils, taches,
+        Agent, Atelier, AtelierEvent, Blame, Checking, Checks, Line, Outcome, Reply, Request, Run,
+        Running, Signal, State, Then, broken, duration, outils, taches, verdict,
     };
     use gpui_kit::TestAppContext;
+    use rsdev_core::atelier::echecs::Tests;
 
     fn execute(title: &str) -> Request {
         Request {
@@ -1592,6 +1808,8 @@ mod tests {
                     step: "Tests".into(),
                     asked: Default::default(),
                     stop: None,
+                    found: false,
+                    then: None,
                     _reading: gpui_kit::Task::ready(()),
                 },
             );
@@ -1639,6 +1857,8 @@ mod tests {
                     step: "Audit".into(),
                     asked: Default::default(),
                     stop: None,
+                    found: false,
+                    then: None,
                     _reading: gpui_kit::Task::ready(()),
                 },
             );
@@ -1651,6 +1871,99 @@ mod tests {
             assert!(this.controls.is_empty());
             assert_eq!(taches::list(&store, dir.path())[0].checks, Some(checks));
         });
+    }
+
+    #[test]
+    fn the_agent_is_told_what_it_broke() {
+        let mut run = Run {
+            command: "npm run test".into(),
+            outcome: Outcome::Failed(Some(1)),
+            seconds: 1,
+            output: vec!["fin".into()],
+            blame: None,
+        };
+        assert!(!broken(&run).contains("tests"));
+        let tests = |broken: &[&str], already: &[&str], idle: &[&str]| {
+            let own = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect();
+            Blame::Tests(Tests {
+                broken: own(broken),
+                already: own(already),
+                idle: own(idle),
+                ..Tests::default()
+            })
+        };
+        run.blame = Some(tests(&["un"], &["vieux"], &[]));
+        let asked = broken(&run);
+        assert!(asked.contains("viennent de tes changements :\n- un\n"));
+        assert!(asked.contains("laisse-les de côté :\n- vieux\n") && asked.ends_with("    fin"));
+        // S'il ne reste qu'eux, c'est bien eux qu'on demande de corriger.
+        run.blame = Some(tests(&[], &["vieux"], &[]));
+        assert!(!broken(&run).contains("de côté"));
+
+        let said = |blame: &Blame| verdict(blame).0;
+        assert_eq!(
+            said(&tests(&["a", "b"], &["c"], &[])),
+            "2 tests cassés par la tâche, 1 test échouait déjà"
+        );
+        assert!(said(&tests(&[], &[], &["a"])).starts_with("1 test ne tournait pas au départ"));
+        assert_eq!(
+            said(&tests(&["compilation : a"], &[], &[])),
+            "1 échec dû à la tâche"
+        );
+        assert!(said(&Blame::Broken).starts_with("Cassé par la tâche"));
+        assert!(said(&Blame::Unclear("x".into())).ends_with("pas : x."));
+    }
+
+    /// Dès que les tests sont finis, on n'attend plus la comparaison : un geste l'arrête, et se fait ensuite.
+    #[gpui_kit::test]
+    fn the_comparison_never_holds_the_user(cx: &mut TestAppContext) {
+        let dir = project();
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(Atelier::new);
+        let opened = std::rc::Rc::new(std::cell::Cell::new(0));
+        let seen = opened.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event, _| {
+                if matches!(event, AtelierEvent::Review(..)) {
+                    seen.set(seen.get() + 1);
+                }
+            })
+            .detach();
+        });
+        let store = dir.path().join("taches");
+        view.update(cx, |this, cx| {
+            this.set_project(dir.path().to_owned());
+            this.store = Some(store.clone());
+            let mut record = taches::Record::new(dir.path(), "Corrige");
+            record.state = State::Review;
+            let id = record.id.clone();
+            record.save(&store).unwrap();
+            std::fs::create_dir_all(store.join(&id).join("travail/suivi.git")).unwrap();
+            this.records.push(record);
+            let (stop, mut stopped) = futures::channel::oneshot::channel();
+            this.controls.insert(
+                id.clone(),
+                Checking {
+                    step: "Tests".into(),
+                    asked: Default::default(),
+                    stop: Some(stop),
+                    found: false,
+                    then: None,
+                    _reading: gpui_kit::Task::ready(()),
+                },
+            );
+            // Pendant les tests, la relecture attend.
+            this.soon(&id, Then::Review, cx);
+            assert!(this.held(&id) && stopped.try_recv() == Ok(None));
+            this.controls.get_mut(&id).unwrap().found = true;
+            assert!(!this.held(&id));
+            this.soon(&id, Then::Review, cx);
+            assert!(stopped.try_recv().is_err(), "la comparaison est arrêtée");
+            this.controlled(&id, Checks::default(), cx);
+            assert!(this.controls.is_empty());
+        });
+        cx.run_until_parked();
+        assert_eq!(opened.get(), 1);
     }
 
     #[test]

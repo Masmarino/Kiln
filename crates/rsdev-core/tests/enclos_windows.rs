@@ -15,7 +15,7 @@ use std::{
 use futures::StreamExt as _;
 use rsdev_core::atelier::{
     Agent, End, Event, Order, Workcopy,
-    controles::{self, Outcome, Signal},
+    controles::{self, Checks, Outcome, Signal},
     enclos::{self, Enclosure},
 };
 
@@ -362,6 +362,17 @@ fn copy_of(dir: &Path, files: &[(&str, &str)]) -> Workcopy {
     Workcopy::create(&root, &dir.join("tache")).unwrap()
 }
 
+fn checked(copy: Workcopy) -> Box<Checks> {
+    let mut checking = controles::start(copy, Vec::new());
+    futures::executor::block_on(async {
+        loop {
+            if let Signal::Done(checks) = checking.signals.next().await.unwrap() {
+                return checks;
+            }
+        }
+    })
+}
+
 /// Rust compile et lie avec Visual C++, Node lance ses tests dans des processus à part.
 #[test]
 fn the_tests_of_the_project_run_enclosed() {
@@ -385,19 +396,56 @@ fn the_tests_of_the_project_run_enclosed() {
             ),
         ],
     );
-    let mut checking = controles::start(copy, Vec::new());
-    let checks = futures::executor::block_on(async {
-        loop {
-            if let Signal::Done(checks) = checking.signals.next().await.unwrap() {
-                return checks;
-            }
-        }
-    });
+    let checks = checked(copy);
     assert_eq!(checks.runs.len(), 2, "{checks:#?}");
     assert!(
         checks.runs.iter().all(|r| r.outcome == Outcome::Passed),
         "{checks:#?}"
     );
+}
+
+/// Le code de départ emprunte le `target` de la copie, et le rend.
+#[test]
+fn what_the_task_broke_is_told_from_what_already_failed() {
+    let dir = place();
+    let rust = |b: i32| {
+        format!(
+            "#[test]\nfn a() {{ assert_eq!(1, 2); }}\n#[test]\nfn b() {{ assert_eq!(1, {b}); }}\n"
+        )
+    };
+    let node = |good: bool| {
+        format!(
+            "import test from 'node:test';\ntest('a', () => {{ throw new Error('non'); }});\ntest('b', () => {{ if (!{good}) throw new Error('non'); }});\n"
+        )
+    };
+    let copy = copy_of(
+        dir.path(),
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname=\"x\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+            ),
+            ("src/lib.rs", &rust(1)),
+            (".gitignore", "target\nCargo.lock\n"),
+            ("package.json", "{\"scripts\":{\"test\":\"node --test\"}}"),
+            ("a.test.mjs", &node(true)),
+        ],
+    );
+    fs::write(copy.dir.join("src/lib.rs"), rust(2)).unwrap();
+    fs::write(copy.dir.join("a.test.mjs"), node(false)).unwrap();
+    let checks = checked(copy.clone());
+    assert_eq!(checks.runs.len(), 2, "{checks:#?}");
+    for run in &checks.runs {
+        let found = run.blame.as_ref().unwrap().tests().unwrap();
+        assert_eq!(
+            (&found.broken[..], &found.already[..]),
+            (&["b".to_owned()][..], &["a".to_owned()][..]),
+            "{run:#?}"
+        );
+    }
+    assert!(copy.dir.join("target").is_dir());
+    assert!(!copy.dir.join("../depart").exists());
+    assert_eq!(copy.changes().unwrap().len(), 2);
 }
 
 /// Un agent factice, qui demande un accord avant d'écrire.
