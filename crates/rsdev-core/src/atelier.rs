@@ -10,6 +10,7 @@
 pub mod controles;
 pub mod enclos;
 pub mod outils;
+pub mod passerelle;
 pub mod relecture;
 pub mod taches;
 
@@ -33,6 +34,7 @@ use agent_client_protocol::{
     },
 };
 use futures::future::BoxFuture;
+use passerelle::Gateway;
 use serde_json::json;
 
 /// Le programme qui parle ACP, et ce qu'on ajoute à son environnement.
@@ -43,6 +45,8 @@ pub struct Agent {
     pub env: BTreeMap<String, String>,
     /// Les dossiers de son programme, qu'il doit pouvoir lire.
     pub read: Vec<PathBuf>,
+    /// Les adresses de son fournisseur, en plus des dépôts de paquets.
+    pub hosts: Vec<String>,
 }
 
 /// Une demande d'accord de l'agent, avant d'agir.
@@ -51,6 +55,18 @@ pub struct Request {
     pub title: String,
     /// Ce que l'agent veut faire, tel que le protocole le classe (`edit`, `execute`, `fetch`…).
     pub kind: String,
+    /// La demande vient de Kiln, pas de l'agent : `title` est une adresse qu'un programme veut joindre.
+    pub network: bool,
+}
+
+impl Request {
+    pub fn network(host: String) -> Self {
+        Self {
+            title: host,
+            kind: String::new(),
+            network: true,
+        }
+    }
 }
 
 /// Ce qu'on demande à l'agent.
@@ -77,6 +93,8 @@ pub enum Event {
         request: Request,
         allowed: bool,
     },
+    /// Une adresse que l'agent, ou un programme qu'il a lancé, a voulu joindre, et que Kiln refuse sans rien demander.
+    Refused(String),
 }
 
 /// Comment la tâche s'est finie.
@@ -347,6 +365,7 @@ impl Workcopy {
             home: self.place.join("maison"),
             temp: self.place.join("temp"),
             read,
+            door: None,
         }
     }
 
@@ -389,9 +408,24 @@ pub async fn run(
     tell: impl Fn(Event) + Send + Sync + Clone + 'static,
     stop: impl Future<Output = ()> + Send,
 ) -> Result<End, String> {
-    let launch = copy
-        .enclosure(agent.read)
-        .launch(&agent.program, &agent.args, &agent.env)?;
+    let decide = Arc::new(decide);
+    let (ask, heard, refused) = (decide.clone(), tell.clone(), tell.clone());
+    let gateway = Gateway::open(
+        &agent.hosts,
+        move |host| {
+            let request = Request::network(host);
+            let (answered, heard) = (ask(request.clone()), heard.clone());
+            Box::pin(async move {
+                let allowed = answered.await;
+                heard(Event::Asked { request, allowed });
+                allowed
+            })
+        },
+        move |host| refused(Event::Refused(host)),
+    )?;
+    let mut enclosure = copy.enclosure(agent.read);
+    enclosure.door = Some(gateway.door());
+    let launch = enclosure.launch(&agent.program, &agent.args, &agent.env)?;
     let config = AcpAgentConfig::new(launch.program)
         .args(launch.args)
         .envs(launch.env);
@@ -434,6 +468,7 @@ pub async fn run(
                 let request = Request {
                     title: fields.title.clone().unwrap_or_default(),
                     kind: fields.kind.as_ref().map(label).unwrap_or_default(),
+                    network: false,
                 };
                 let (answered, tell) = (decide(request.clone()), tell.clone());
                 // À part : pendant qu'on attend la réponse, les autres messages passent, dont l'arrêt.

@@ -4,18 +4,41 @@
 //! Sur Mac, `sandbox-exec` (Apple le déconseille mais le livre) ; sous Linux, `bubblewrap` ; sous Windows, les conteneurs de
 //! processus du système (voir `windows`). Ailleurs, ou s'il manque, l'agent ne démarre pas : jamais de repli sans enclos.
 //!
-//! Ce que l'enclos ne ferme pas : le réseau. L'agent joint son fournisseur, donc aussi le reste d'Internet et, sauf sous
-//! Windows, les serveurs du poste (une base sur `localhost`). Sous Linux, les sockets « abstraites » (X11) en font partie.
+//! Pas de réseau non plus, hors la passerelle de Kiln (voir `passerelle`) et les serveurs que l'agent ouvre lui-même. Une
+//! limite, sur Mac : un serveur du poste démarré après l'agent lui répond, sauf aux ports habituels des bases de données.
 
+#[cfg(target_os = "macos")]
+mod ports;
 #[cfg(windows)]
 mod windows;
-#[cfg(windows)]
-pub use windows::set_launcher;
 
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
 };
+
+use super::passerelle::Door;
+
+/// Le code rendu quand l'enclos n'a pas pu s'ouvrir.
+#[cfg(any(target_os = "linux", windows))]
+pub(super) const FAILED: i32 = 125;
+
+/// Le programme qui tient le pont et, sous Windows, l'enclos, s'il n'est pas celui en cours (les essais).
+static LAUNCHER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Pour les essais, dont le programme ne sait pas tenir ce rôle.
+#[doc(hidden)]
+pub fn set_launcher(program: PathBuf) {
+    LAUNCHER.set(program).ok();
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn launcher() -> Result<PathBuf, String> {
+    match LAUNCHER.get() {
+        Some(program) => Ok(program.clone()),
+        None => std::env::current_exe().map_err(|e| e.to_string()),
+    }
+}
 
 /// Les seules variables transmises : ni jeton, ni clé, ni agent SSH.
 #[cfg(not(windows))]
@@ -33,6 +56,8 @@ pub struct Enclosure {
     pub temp: PathBuf,
     /// Ce qu'il peut lire en plus : son programme, les chaînes d'outils.
     pub read: Vec<PathBuf>,
+    /// Son accès à Internet. Sans lui, il n'a que les serveurs qu'il ouvre.
+    pub door: Option<Door>,
 }
 
 /// Une commande prête à lancer.
@@ -128,10 +153,30 @@ impl Enclosure {
         }
         // Il démarre dans la copie : le dossier courant de Kiln lui est fermé.
         let mut line = vec!["-C".to_owned(), text(&self.copy)?];
+        #[cfg(target_os = "macos")]
+        if let Some(door) = &self.door {
+            let port = door.0.parse().map_err(|_| "passerelle réseau inconnue")?;
+            let (home, temp) = (text(&self.home)?, text(&self.temp)?);
+            all.extend(super::passerelle::settings(port, &home, &temp));
+        }
+        let mut command = vec![text(program)?];
+        command.extend(args.iter().cloned());
+        // Sans réseau, la passerelle ne se joint que par une socket : un pont la présente comme un port.
+        #[cfg(target_os = "linux")]
+        if let Some(door) = &self.door {
+            let bridge = super::passerelle::Bridge {
+                door: Some(door.0.clone()),
+                program: command.remove(0),
+                args: std::mem::take(&mut command),
+                set: BTreeMap::new(),
+            };
+            let bridge = serde_json::to_string(&bridge).map_err(|e| e.to_string())?;
+            all.insert(super::passerelle::BRIDGE.into(), bridge);
+            command.push(text(&launcher()?)?);
+        }
         line.extend(forget(names, &all));
         line.extend(walls(self, read)?);
-        line.push(text(program)?);
-        line.extend(args.iter().cloned());
+        line.extend(command);
         Ok(Launch {
             program: "/usr/bin/env".into(),
             args: line,
@@ -199,22 +244,40 @@ pub fn available() -> Result<(), String> {
 /// Vrai si ce système sait enfermer un agent ; sinon, pourquoi.
 #[cfg(not(windows))]
 pub fn available() -> Result<(), String> {
-    let nowhere = PathBuf::from("/");
-    let empty = Enclosure {
-        copy: nowhere.clone(),
-        home: nowhere.clone(),
-        temp: nowhere,
-        read: Vec::new(),
-    };
-    walls(&empty, &[]).map(|_| ())
+    // Sur Mac, dresser les murs demande de chercher les ports occupés : inutile ici.
+    #[cfg(target_os = "macos")]
+    return sandbox_exec().map(|_| ());
+    #[cfg(not(target_os = "macos"))]
+    {
+        let nowhere = PathBuf::from("/");
+        let empty = Enclosure {
+            copy: nowhere.clone(),
+            home: nowhere.clone(),
+            temp: nowhere,
+            read: Vec::new(),
+            door: None,
+        };
+        walls(&empty, &[]).map(|_| ())
+    }
 }
 
 /// Le profil de `sandbox-exec` : tout est fermé, puis on ouvre. Les chemins passent en paramètres, jamais dans le texte.
 #[cfg(target_os = "macos")]
-fn profile(readable: usize) -> String {
+fn profile(readable: usize, busy: &std::collections::BTreeSet<u16>, door: Option<u16>) -> String {
     let read: String = (0..readable)
         .map(|n| format!(" (subpath (param \"LIRE{n}\"))"))
         .collect();
+    let ports = |ports: &mut dyn Iterator<Item = &u16>| -> String {
+        ports
+            .map(|p| format!(" (remote tcp \"localhost:{p}\")"))
+            .collect()
+    };
+    let closed = ports(&mut busy.iter());
+    // La dernière règle l'emporte : la passerelle est elle-même un port occupé.
+    let gate = match door {
+        Some(port) => format!("(allow network-outbound{})\n", ports(&mut [port].iter())),
+        None => String::new(),
+    };
     format!(
         r#"(version 1)
 (deny default)
@@ -240,21 +303,27 @@ fn profile(readable: usize) -> String {
   (global-name "com.apple.system.opendirectoryd.membership") (global-name "com.apple.system.logger")
   (global-name "com.apple.SystemConfiguration.configd") (global-name "com.apple.trustd.agent"))
 (allow system-socket)
-(allow network-outbound (remote ip) (literal "/private/var/run/mDNSResponder")
-  (subpath (param "COPIE")) (subpath (param "MAISON")) (subpath (param "TEMP")))
-(allow network-bind network-inbound (local ip "localhost:*") (subpath (param "COPIE"))
+(allow network-outbound (remote tcp "localhost:*") (subpath (param "COPIE"))
+  (subpath (param "MAISON")) (subpath (param "TEMP")))
+(deny network-outbound{closed})
+{gate}(allow network-bind network-inbound (local ip "localhost:*") (subpath (param "COPIE"))
   (subpath (param "MAISON")) (subpath (param "TEMP")))
 "#
     )
 }
 
 #[cfg(target_os = "macos")]
-fn walls(enclosure: &Enclosure, read: &[PathBuf]) -> Result<Vec<String>, String> {
+fn sandbox_exec() -> Result<&'static str, String> {
     const TOOL: &str = "/usr/bin/sandbox-exec";
-    if !Path::new(TOOL).is_file() {
-        return Err("sandbox-exec manque à ce Mac : l'atelier ne peut pas enfermer l'agent".into());
+    if Path::new(TOOL).is_file() {
+        return Ok(TOOL);
     }
-    let mut line = vec![TOOL.to_owned()];
+    Err("sandbox-exec manque à ce Mac : l'atelier ne peut pas enfermer l'agent".into())
+}
+
+#[cfg(target_os = "macos")]
+fn walls(enclosure: &Enclosure, read: &[PathBuf]) -> Result<Vec<String>, String> {
+    let mut line = vec![sandbox_exec()?.to_owned()];
     let named = [
         ("COPIE".to_owned(), &enclosure.copy),
         ("MAISON".to_owned(), &enclosure.home),
@@ -267,7 +336,16 @@ fn walls(enclosure: &Enclosure, read: &[PathBuf]) -> Result<Vec<String>, String>
     for (name, path) in named.into_iter().chain(read_only) {
         line.extend(["-D".to_owned(), format!("{name}={}", text(path)?)]);
     }
-    line.extend(["-p".to_owned(), profile(read.len())]);
+    let door = match &enclosure.door {
+        Some(door) => Some(door.0.parse().map_err(|_| "passerelle réseau inconnue")?),
+        None => None,
+    };
+    let busy = ports::busy()?;
+    // Elle écoute : ne pas la voir voudrait dire qu'on ne voit pas les autres non plus.
+    if door.is_some_and(|port| !busy.contains(&port)) {
+        return Err("impossible de savoir quels serveurs tournent sur ce Mac".into());
+    }
+    line.extend(["-p".to_owned(), profile(read.len(), &busy, door)]);
     Ok(line)
 }
 
@@ -281,6 +359,7 @@ fn walls(enclosure: &Enclosure, read: &[PathBuf]) -> Result<Vec<String>, String>
     let works = std::process::Command::new(tool)
         .args([
             "--unshare-user",
+            "--unshare-net",
             "--ro-bind",
             "/",
             "/",
@@ -304,6 +383,8 @@ fn walls(enclosure: &Enclosure, read: &[PathBuf]) -> Result<Vec<String>, String>
         "--unshare-ipc",
         "--unshare-uts",
         "--unshare-cgroup-try",
+        // Reste son propre `localhost`, que `bwrap` ouvre.
+        "--unshare-net",
         "--proc",
         "/proc",
         "--dev",
@@ -335,6 +416,14 @@ fn walls(enclosure: &Enclosure, read: &[PathBuf]) -> Result<Vec<String>, String>
         let path = text(path)?;
         line.extend(["--bind".to_owned(), path.clone(), path]);
     }
+    if let Some(door) = &enclosure.door {
+        let dir = Path::new(&door.0)
+            .parent()
+            .ok_or("passerelle réseau inconnue")?;
+        for path in [text(dir)?, text(&launcher()?)?] {
+            line.extend(["--ro-bind".to_owned(), path.clone(), path]);
+        }
+    }
     line.extend([
         "--chdir".to_owned(),
         text(&enclosure.copy)?,
@@ -343,9 +432,13 @@ fn walls(enclosure: &Enclosure, read: &[PathBuf]) -> Result<Vec<String>, String>
     Ok(line)
 }
 
-/// À appeler en tout premier par les programmes qui lancent l'atelier : sous Windows, l'enclos les relance pour tenir l'agent
-/// (voir `windows`). Ne rend la main que si ce n'est pas le cas.
+/// À appeler en tout premier par les programmes qui lancent l'atelier : l'enclos les relance, sous Windows pour tenir l'agent
+/// (voir `windows`), et dedans pour y mener la passerelle. Ne rend la main que si ce n'est pas le cas.
 pub fn relay_if_asked() {
+    #[cfg(any(target_os = "linux", windows))]
+    if let Some(code) = super::passerelle::bridge() {
+        std::process::exit(code);
+    }
     #[cfg(windows)]
     if let Some(code) = windows::relay(std::env::args().skip(1)) {
         std::process::exit(code);
@@ -356,6 +449,17 @@ pub fn relay_if_asked() {
 fn walls(_: &Enclosure, _: &[PathBuf]) -> Result<Vec<String>, String> {
     Err("l'atelier ne sait pas encore enfermer un agent sur ce système".into())
 }
+
+/// Le programme des essais tient aussi le pont, avant de se croire appelé pour les lancer tous.
+#[cfg(all(test, target_os = "linux"))]
+#[used]
+#[unsafe(link_section = ".init_array")]
+static BRIDGE_FIRST: extern "C" fn() = {
+    extern "C" fn first() {
+        relay_if_asked();
+    }
+    first
+};
 
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod tests {
@@ -388,6 +492,7 @@ mod tests {
             home: make("maison"),
             temp: make("temp"),
             read: Vec::new(),
+            door: None,
         };
         Trial {
             _dir: dir,
@@ -442,18 +547,6 @@ mod tests {
         ] {
             let (ok, said) = sh(&trial, script, true);
             assert!(ok, "{script}\n{said}");
-        }
-    }
-
-    /// À la main : `KILN_ENCLOS_ESSAI='npm test' cargo test -p rsdev-core --lib essai_libre -- --ignored --nocapture`.
-    #[test]
-    #[ignore = "lance ce qu'on lui donne"]
-    fn essai_libre() {
-        let trial = trial();
-        for script in std::env::var("KILN_ENCLOS_ESSAI").unwrap().lines() {
-            let (ok, said) = sh(&trial, script, true);
-            let said: String = said.chars().take(400).collect();
-            println!("[{}] {script}\n{said}", if ok { "ok" } else { "NON" });
         }
     }
 

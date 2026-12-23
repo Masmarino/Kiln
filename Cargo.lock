@@ -7847,6 +7847,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "similar 3.3.0",
+ "socket2",
  "sysinfo 0.40.5",
  "tempfile",
  "tiberius",
@@ -7857,6 +7858,7 @@ dependencies = [
  "trash",
  "ureq",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

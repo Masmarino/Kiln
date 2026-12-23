@@ -8,17 +8,18 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     path::Path,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use futures::{
     StreamExt as _,
     channel::{mpsc, oneshot},
-    future::{Either, select},
+    future::{BoxFuture, Either, select},
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Workcopy, relecture::Kind};
+use super::{Request, Workcopy, passerelle::Gateway, relecture::Kind};
 use crate::{
     security::{
         self,
@@ -141,6 +142,11 @@ impl Checks {
 pub enum Signal {
     /// Ce qu'ils font en ce moment.
     Step(String),
+    /// Les tests veulent joindre une adresse inconnue. Lâcher `reply` sans répondre vaut un refus.
+    Asked {
+        request: Request,
+        reply: oneshot::Sender<bool>,
+    },
     Done(Box<Checks>),
 }
 
@@ -150,8 +156,8 @@ pub struct Checking {
     pub stop: oneshot::Sender<()>,
 }
 
-/// Lance les contrôles sur un fil à part.
-pub fn start(copy: Workcopy) -> Checking {
+/// Lance les contrôles sur un fil à part. `hosts` : les adresses permises aux tests, en plus des dépôts de paquets.
+pub fn start(copy: Workcopy, hosts: Vec<String>) -> Checking {
     let (send, signals) = mpsc::unbounded();
     let (stop, stopped) = oneshot::channel();
     std::thread::spawn(move || {
@@ -159,7 +165,15 @@ pub fn start(copy: Workcopy) -> Checking {
             send.unbounded_send(Signal::Step(step)).ok();
         };
         let mut checks = Checks::default();
-        if let Err(error) = check(&copy, &mut checks, stopped, &tell) {
+        let asking = send.clone();
+        let ask = move |host| -> BoxFuture<'static, bool> {
+            let (reply, answer) = oneshot::channel();
+            let request = Request::network(host);
+            asking.unbounded_send(Signal::Asked { request, reply }).ok();
+            Box::pin(async move { answer.await.unwrap_or(false) })
+        };
+        let net = || Net::open(&hosts, ask);
+        if let Err(error) = check(&copy, &mut checks, stopped, &tell, net) {
             checks.error.get_or_insert(error);
         }
         send.unbounded_send(Signal::Done(Box::new(checks))).ok();
@@ -172,6 +186,7 @@ fn check(
     checks: &mut Checks,
     stopped: oneshot::Receiver<()>,
     tell: &impl Fn(String),
+    net: impl FnOnce() -> Result<Net, String>,
 ) -> Result<(), String> {
     tell("Audit de sécurité".into());
     let snapshot = copy.snapshot()?;
@@ -191,11 +206,12 @@ fn check(
     if commands.is_empty() {
         return Ok(());
     }
+    let net = net()?;
     let ran = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?
-        .block_on(run_all(copy, commands, stopped, tell));
+        .block_on(run_all(copy, &net, commands, stopped, tell));
     checks.runs = ran;
     // Des tests écrivent (instantanés, rapports, verrous) : la relecture ne montre que le travail de l'agent.
     for change in copy.changes_from(&snapshot)? {
@@ -388,8 +404,40 @@ fn installs(task: &Task) -> bool {
     task.args.iter().any(|a| a == "--ignore-scripts")
 }
 
+/// Le réseau des tests : une même passerelle pour toutes les commandes, qui ne redemande donc pas une adresse.
+struct Net {
+    gateway: Gateway,
+    refused: Arc<Mutex<Vec<String>>>,
+}
+
+impl Net {
+    fn open(
+        hosts: &[String],
+        ask: impl Fn(String) -> BoxFuture<'static, bool> + Send + Sync + 'static,
+    ) -> Result<Self, String> {
+        let refused = Arc::new(Mutex::new(Vec::new()));
+        let (denied, seen) = (refused.clone(), refused.clone());
+        let gateway = Gateway::open(
+            hosts,
+            move |host| {
+                let (answer, denied) = (ask(host.clone()), denied.clone());
+                Box::pin(async move {
+                    let allowed = answer.await;
+                    if !allowed {
+                        denied.lock().unwrap().push(host);
+                    }
+                    allowed
+                })
+            },
+            move |host| seen.lock().unwrap().push(host),
+        )?;
+        Ok(Self { gateway, refused })
+    }
+}
+
 async fn run_all(
     copy: &Workcopy,
+    net: &Net,
     commands: Vec<Task>,
     mut stopped: oneshot::Receiver<()>,
     tell: &impl Fn(String),
@@ -401,7 +449,7 @@ async fn run_all(
         }
         tell(task.label.clone());
         let started = Instant::now();
-        let (outcome, output) = run(copy, &task, &mut stopped, PATIENCE).await;
+        let (outcome, output) = run(copy, net, &task, &mut stopped, PATIENCE).await;
         let stop = outcome == Outcome::Stopped || (installs(&task) && outcome != Outcome::Passed);
         // Une installation réussie ne dit rien d'utile.
         if stop || !installs(&task) {
@@ -438,6 +486,7 @@ fn program(name: &str, dir: &Path) -> Option<std::path::PathBuf> {
 /// Lance `task` dans l'enclos de la copie, sans rien de l'agent : ni son programme, ni son jeton.
 async fn run(
     copy: &Workcopy,
+    net: &Net,
     task: &Task,
     stopped: &mut oneshot::Receiver<()>,
     patience: Duration,
@@ -448,10 +497,9 @@ async fn run(
     };
     // Les outils de test qui surveillent les fichiers sans fin s'en abstiennent quand `CI` est là.
     let env = BTreeMap::from([("CI".to_owned(), "1".to_owned())]);
-    let launch = match copy
-        .enclosure(Vec::new())
-        .launch(&program, &task.args, &env)
-    {
+    let mut enclosure = copy.enclosure(Vec::new());
+    enclosure.door = Some(net.gateway.door());
+    let launch = match enclosure.launch(&program, &task.args, &env) {
         Ok(launch) => launch,
         Err(why) => return (Outcome::Blocked(why), Vec::new()),
     };
@@ -502,7 +550,12 @@ async fn run(
         let end = async { while lines.next().await.is_some() {} };
         tokio::time::timeout(Duration::from_secs(5), end).await.ok();
     }
-    let output: Vec<String> = output.into();
+    let mut output: Vec<String> = output.into();
+    // Un échec dont la sortie du programme ne donnerait pas la cause.
+    let refused = net.refused.lock().unwrap().clone();
+    if outcome != Outcome::Passed && !refused.is_empty() {
+        output.push(format!("Adresses refusées : {}", refused.join(", ")));
+    }
     if output.iter().any(|l| l.contains("No module named pytest")) {
         return (Outcome::Missing("pytest".into()), output);
     }
@@ -688,11 +741,12 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
+        let net = Net::open(&[], |_| Box::pin(std::future::ready(false))).unwrap();
         let (_keep, mut stopped) = oneshot::channel();
         let mut go = |script: &str, patience: u64| {
             let task = command("sh", &["-c", script]);
             let patience = Duration::from_millis(patience);
-            runtime.block_on(run(&b.copy, &task, &mut stopped, patience))
+            runtime.block_on(run(&b.copy, &net, &task, &mut stopped, patience))
         };
         let script = format!(
             "echo $CI; echo sali > a.txt; echo x > rapport.xml; cat {}",
@@ -724,7 +778,7 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(8));
         let absent = command("programme-absent", &[]);
         let (_keep, mut stopped) = oneshot::channel();
-        let (outcome, _) = runtime.block_on(run(&b.copy, &absent, &mut stopped, PATIENCE));
+        let (outcome, _) = runtime.block_on(run(&b.copy, &net, &absent, &mut stopped, PATIENCE));
         assert_eq!(outcome, Outcome::Missing("programme-absent".into()));
     }
 }

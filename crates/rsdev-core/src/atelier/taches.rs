@@ -36,6 +36,10 @@ pub enum Line {
     Said(String),
     /// Un accord demandé, et la réponse.
     Asked(String, bool),
+    /// Une adresse que Kiln a refusé de joindre.
+    Refused(String),
+    /// Une adresse soumise à l'utilisateur, et sa réponse.
+    Address(String, bool),
     /// Ce que l'utilisateur a renvoyé à l'agent.
     Sent(String),
 }
@@ -93,6 +97,9 @@ pub struct Record {
     /// Les remarques pas encore envoyées.
     #[serde(default)]
     pub remarks: Vec<Remark>,
+    /// Les adresses permises à cette tâche, en plus de celles du projet.
+    #[serde(default)]
+    pub hosts: BTreeSet<String>,
 }
 
 pub fn now() -> u64 {
@@ -114,6 +121,7 @@ impl Record {
             checks: None,
             session: None,
             remarks: Vec::new(),
+            hosts: BTreeSet::new(),
         }
     }
 
@@ -211,6 +219,8 @@ pub fn list(store: &Path, project: &Path) -> Vec<Record> {
 pub enum Signal {
     Session(String),
     Said(String),
+    /// Une adresse que Kiln a refusé de joindre.
+    Refused(String),
     /// L'agent attend une réponse. Lâcher `reply` sans répondre vaut un refus.
     Asked {
         request: Request,
@@ -299,6 +309,7 @@ pub fn start(record: &Record, store: &Path, agent: Agent, next: Option<&str>) ->
                         let signal = match event {
                             Event::Text(text) => Signal::Said(text),
                             Event::Session(session) => Signal::Session(session),
+                            Event::Refused(host) => Signal::Refused(host),
                             _ => return,
                         };
                         tell.unbounded_send(signal).ok();

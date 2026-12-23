@@ -521,6 +521,11 @@ impl Workspace {
         state.atelier_projects = self.state.atelier_projects.clone();
         state.assistant = self.state.assistant.clone();
         if let Some(root) = &self.root {
+            // Celles de ce projet seulement : un autre onglet a pu changer les siennes.
+            match self.state.atelier_hosts.get(root) {
+                Some(hosts) => state.atelier_hosts.insert(root.clone(), hosts.clone()),
+                None => state.atelier_hosts.remove(root),
+            };
             state.sessions.insert(
                 root.clone(),
                 Session {

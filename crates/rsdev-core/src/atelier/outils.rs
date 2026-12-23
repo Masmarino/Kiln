@@ -208,6 +208,7 @@ pub fn agent() -> Result<Agent, Vec<Missing>> {
             ),
         ]),
         read: read.into_iter().flatten().collect(),
+        hosts: vec!["api.anthropic.com".to_owned()],
     })
 }
 

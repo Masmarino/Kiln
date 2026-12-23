@@ -98,6 +98,8 @@ pub struct State {
     pub trusted_projects: Vec<crate::trust::Trusted>,
     /// Les projets dont l'atelier peut envoyer du code au fournisseur de l'agent.
     pub atelier_projects: Vec<PathBuf>,
+    /// Les adresses que l'atelier peut joindre pour un projet, en plus des dépôts de paquets.
+    pub atelier_hosts: BTreeMap<PathBuf, BTreeSet<String>>,
     /// Les outils que la fenêtre d'installation a déjà proposés : elle ne revient d'elle-même que pour un nouveau.
     pub tools_offered: std::collections::BTreeSet<String>,
     /// Ne pas chercher de mise à jour régulièrement.
@@ -144,6 +146,7 @@ impl Default for State {
             security_marks: true,
             trusted_projects: Vec::new(),
             atelier_projects: Vec::new(),
+            atelier_hosts: BTreeMap::new(),
             tools_offered: Default::default(),
             no_update_check: false,
             assistant: AssistantSettings::default(),
