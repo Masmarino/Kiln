@@ -31,7 +31,7 @@ Téléchargez le fichier de votre système sur la [page des versions](https://gi
 - **Debian, Ubuntu** : `sudo apt install ./kiln_…_amd64.deb`. **Fedora** : `sudo dnf install ./kiln-…-1.x86_64.rpm`.
 
 Au premier lancement, Kiln cherche les outils dont il a besoin (Rust, Node, Java, Go…) et propose d'installer ceux qui
-manquent. Rien ne s'installe sans votre clic. Kiln se met ensuite à jour tout seul, avec des mises à jour signées.
+manquent. Rien ne s'installe sans votre clic. Kiln se met ensuite à jour d'un clic, avec des mises à jour signées.
 
 ## Développer
 
