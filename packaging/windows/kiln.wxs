@@ -203,13 +203,19 @@
       <Directory Id="ProgramMenuFolder">
         <Component Id="Raccourci" Guid="$(var.GuidRaccourci)" Win64="yes">
           <RegistryValue Root="HKCU" Key="Software\SkollN\$(var.Dossier)" Name="raccourci" Type="integer" Value="1" KeyPath="yes" />
-          <Shortcut Id="MenuKiln" Name="$(var.Nom)" Target="[INSTALLDIR]rsdev.exe" WorkingDirectory="INSTALLDIR" Icon="Kiln.ico" />
+          <Shortcut Id="MenuKiln" Name="$(var.Nom)" Target="[INSTALLDIR]rsdev.exe" WorkingDirectory="INSTALLDIR" Icon="Kiln.ico">
+            <!-- La même identité que l'application : elle se range sous son raccourci épinglé, et ses notifications passent. -->
+            <ShortcutProperty Key="System.AppUserModel.ID" Value="com.skolln.Kiln" />
+          </Shortcut>
         </Component>
       </Directory>
       <Directory Id="DesktopFolder">
         <Component Id="Bureau" Guid="$(var.GuidBureau)" Win64="yes">
           <RegistryValue Root="HKCU" Key="Software\SkollN\$(var.Dossier)" Name="bureau" Type="integer" Value="1" KeyPath="yes" />
-          <Shortcut Id="BureauKiln" Name="$(var.Nom)" Target="[INSTALLDIR]rsdev.exe" WorkingDirectory="INSTALLDIR" Icon="Kiln.ico" />
+          <Shortcut Id="BureauKiln" Name="$(var.Nom)" Target="[INSTALLDIR]rsdev.exe" WorkingDirectory="INSTALLDIR" Icon="Kiln.ico">
+            <!-- La même identité que l'application : elle se range sous son raccourci épinglé, et ses notifications passent. -->
+            <ShortcutProperty Key="System.AppUserModel.ID" Value="com.skolln.Kiln" />
+          </Shortcut>
         </Component>
       </Directory>
     </Directory>

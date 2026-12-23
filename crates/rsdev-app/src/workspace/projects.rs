@@ -1,6 +1,7 @@
 //! Ce qu'un projet demande à sa fenêtre : onglets et ouverture d'autres dossiers.
 
 use super::*;
+use crate::background;
 
 /// Un projet ouvert, tel que son onglet le montre.
 #[derive(Clone)]
@@ -128,7 +129,7 @@ impl Workspace {
     /// Ouvre `path` ici si la place est libre, sinon demande où.
     pub(super) fn place(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         if self.root.is_none() {
-            return self.set_root(path, cx);
+            return self.set_root(path, window, cx);
         }
         let name = path
             .file_name()
@@ -141,14 +142,14 @@ impl Workspace {
             &CHOICES,
             cx,
         );
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let Ok(choice) = answer.await else {
                 return;
             };
-            this.update(cx, |this, cx| match choice {
+            this.update_in(cx, |this, window, cx| match choice {
                 0 => cx.emit(WorkspaceEvent::OpenTab(path)),
                 1 => cx.emit(WorkspaceEvent::OpenWindow(path)),
-                2 => this.set_root(path, cx),
+                2 => this.set_root(path, window, cx),
                 _ => {}
             })
             .ok();
@@ -251,8 +252,50 @@ impl Workspace {
         cx.notify();
     }
 
+    /// L'atelier de `root` : celui qui y travaillait encore, ou un neuf. Une tâche du projet quitté continue.
+    pub(super) fn place_atelier(
+        &mut self,
+        root: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let trusted = self.trusted;
+        let left = background::keep(&self.atelier, cx);
+        let resumed = background::resume(root, cx);
+        let kept = resumed.is_some();
+        if let Some(atelier) = resumed {
+            atelier.update(cx, |atelier, cx| atelier.adopt(window, cx));
+            self.atelier = atelier;
+        } else if left {
+            self.atelier = cx.new(|cx| Atelier::new(window, cx));
+        }
+        if kept || left {
+            self._atelier_events = cx.subscribe_in(&self.atelier, window, Self::on_atelier);
+        }
+        // Au lancement, la confiance n'est pas encore lue : `use_store` la dira.
+        let known = self.store.is_some();
+        self.atelier.update(cx, |atelier, _| {
+            if !kept {
+                atelier.set_project(root.to_owned());
+            }
+            if known || !kept {
+                atelier.set_trusted(trusted);
+            }
+        });
+    }
+
+    /// Montre une tâche dont une notification parlait.
+    pub(crate) fn show_task(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.panel != Some(Panel::Atelier) {
+            self.show_atelier(cx);
+        }
+        self.atelier
+            .update(cx, |atelier, cx| atelier.select(id, cx));
+    }
+
     pub(super) fn on_atelier(
         &mut self,
+        _: &Entity<Atelier>,
         event: &AtelierEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -286,7 +329,6 @@ impl Workspace {
                     self.persist(cx);
                 }
             }
-            AtelierEvent::Notice(message) => self.report(message.clone(), cx),
             AtelierEvent::Review(record, copy) => {
                 self.show_review(record, copy.clone(), window, cx)
             }
@@ -392,11 +434,11 @@ impl Workspace {
             let Ok(Ok(Some(paths))) = paths.await else {
                 return;
             };
-            this.update(cx, |this, cx| {
+            this.update_in(cx, |this, window, cx| {
                 for path in paths {
                     // Un onglet encore vide reçoit le premier dossier.
                     match this.root {
-                        None => this.set_root(path, cx),
+                        None => this.set_root(path, window, cx),
                         Some(_) => cx.emit(WorkspaceEvent::OpenTab(path)),
                     }
                 }

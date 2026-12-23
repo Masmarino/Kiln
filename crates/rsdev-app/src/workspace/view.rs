@@ -941,7 +941,9 @@ impl Workspace {
                         detail,
                         cx,
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_root(path.clone(), cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.set_root(path.clone(), window, cx)
+                    }))
                     .into_any_element()
                 })
                 .collect(),

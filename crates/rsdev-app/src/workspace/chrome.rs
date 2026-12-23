@@ -476,6 +476,11 @@ impl Workspace {
             Some(root) => self.restore(&root, window, cx),
             None => cx.notify(),
         }
+        // Un atelier retrouvé au travail garde sa tâche, sauf si le projet n'est plus approuvé.
+        self.refresh_trust(cx);
+        let trusted = self.trusted;
+        self.atelier
+            .update(cx, |atelier, _| atelier.set_trusted(trusted));
     }
 
     /// Rouvre les onglets et les points d'arrêt laissés dans ce dossier.

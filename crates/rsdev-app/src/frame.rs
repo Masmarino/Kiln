@@ -7,7 +7,10 @@ use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 use rsdev_core::state::State;
 
-use crate::workspace::{ProjectTab, Workspace, WorkspaceEvent};
+use crate::{
+    background,
+    workspace::{ProjectTab, Workspace, WorkspaceEvent},
+};
 
 #[derive(Default)]
 struct Frames(Vec<WeakEntity<Frame>>);
@@ -31,7 +34,71 @@ pub fn workspaces(cx: &App) -> Vec<Entity<Workspace>> {
         .unwrap_or_default()
 }
 
+fn frames(cx: &App) -> Vec<Entity<Frame>> {
+    let frames = cx.try_global::<Frames>().map(|frames| &frames.0);
+    frames
+        .into_iter()
+        .flatten()
+        .filter_map(WeakEntity::upgrade)
+        .collect()
+}
+
+pub fn name(root: &Path) -> String {
+    let name = root.file_name().unwrap_or(root.as_os_str());
+    name.to_string_lossy().into_owned()
+}
+
+/// Dit `message` dans chaque fenêtre.
+pub fn announce(message: &str, cx: &mut App) {
+    for frame in frames(cx) {
+        let active = frame.read(cx).active();
+        active.update(cx, |w, cx| w.report(message.to_owned(), cx));
+    }
+}
+
+/// Dit dans chaque fenêtre où en est une tâche de `root`. Vrai si on a ce projet sous les yeux.
+pub fn report(root: &Path, said: &str, cx: &mut App) -> bool {
+    let front = cx.active_window();
+    let mut seen = false;
+    for frame in frames(cx) {
+        let (active, window) = (frame.read(cx).active(), frame.read(cx).window);
+        let here = active.read(cx).root() == Some(root);
+        seen |= here && front == Some(window);
+        let message = if here {
+            format!("Atelier : {said}")
+        } else {
+            format!("Atelier, {} : {said}", name(root))
+        };
+        active.update(cx, |w, cx| w.report(message, cx));
+    }
+    seen
+}
+
+/// Montre une tâche : dans l'onglet de son projet, rouvert s'il le faut.
+pub fn show_task(root: PathBuf, id: String, cx: &mut App) {
+    cx.activate(true);
+    let open = frames(cx);
+    let holds = |frame: &&Entity<Frame>| frame.read(cx).position(&root, cx).is_some();
+    let Some(frame) = open.iter().find(holds).or(open.first()).cloned() else {
+        return;
+    };
+    let window = frame.read(cx).window;
+    window
+        .update(cx, |_, window, cx| {
+            window.activate_window();
+            frame.update(cx, |frame, cx| {
+                frame.add(Some(root.clone()), window, cx);
+                let shown = frame.active();
+                if shown.read(cx).root() == Some(&root) {
+                    shown.update(cx, |w, cx| w.show_task(&id, cx));
+                }
+            });
+        })
+        .ok();
+}
+
 pub struct Frame {
+    window: AnyWindowHandle,
     projects: Vec<(Entity<Workspace>, Subscription)>,
     active: usize,
     store: Option<PathBuf>,
@@ -114,6 +181,7 @@ impl Frame {
                 .unwrap_or(true)
         });
         let mut this = Self {
+            window: window.window_handle(),
             projects: Vec::new(),
             active: 0,
             store,
@@ -131,6 +199,17 @@ impl Frame {
         let mut ready = true;
         for (workspace, _) in &self.projects {
             ready &= workspace.update(cx, |w, cx| w.confirm_quit(cx));
+        }
+        // La dernière fenêtre ferme Kiln, donc ses tâches ; après une autre, elles continuent.
+        if frames(cx).len() < 2 {
+            if let Some(warning) = background::warning("fermez de nouveau", cx) {
+                self.active().update(cx, |w, cx| w.warn(warning, ready, cx));
+                return false;
+            }
+        } else if ready {
+            for (workspace, _) in &self.projects {
+                workspace.update(cx, |w, cx| w.leave(cx));
+            }
         }
         ready
     }
@@ -220,6 +299,7 @@ impl Frame {
         if !workspace.update(cx, |w, cx| w.confirm_quit(cx)) {
             return self.activate(ix, window, cx);
         }
+        workspace.update(cx, |w, cx| w.leave(cx));
         drop(self.projects.remove(ix));
         let active = self.active - usize::from(ix < self.active);
         self.activate(active, window, cx);
@@ -294,6 +374,76 @@ mod tests {
             // Le dernier projet ne se ferme pas : la fenêtre resterait vide.
             frame.close(0, window, cx);
             assert_eq!(frame.projects.len(), 1);
+        });
+    }
+
+    /// Une tâche survit à son onglet, prévient, et sa notification rouvre son projet dessus.
+    #[gpui_kit::test]
+    fn a_task_outlives_its_tab(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            cx.set_app_identity("essai", "Essai");
+            crate::background::listen(cx);
+        });
+        let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let first = rsdev_core::platform::canonical(one.path()).unwrap();
+        let second = rsdev_core::platform::canonical(two.path()).unwrap();
+        // Approuvé dans les réglages, relus à la réouverture : c'est là qu'une tâche pouvait se couper.
+        let settings = tempfile::tempdir().unwrap();
+        let store = settings.path().join("state.json");
+        let mut state = super::State::default();
+        rsdev_core::trust::trust(&mut state.trusted_projects, &second);
+        state.save(&store).unwrap();
+        let (frame, cx) = cx
+            .add_window_view(|window, cx| Frame::new(Some(first.clone()), Some(store), window, cx));
+        let (atelier, id) = frame.update_in(cx, |frame, window, cx| {
+            frame.add(Some(second.clone()), window, cx);
+            let atelier = frame.active().read(cx).atelier();
+            let id = atelier.update(cx, |atelier, _| atelier.pretend("Corrige"));
+            frame.close(1, window, cx);
+            assert_eq!(frame.projects.len(), 1);
+            (atelier, id)
+        });
+        cx.run_until_parked();
+        assert!(atelier.read_with(cx, |atelier, _| atelier.busy()));
+        // Rouvrir le projet la retrouve au travail, et le refermer la laisse encore.
+        frame.update_in(cx, |frame, window, cx| {
+            frame.add(Some(second.clone()), window, cx);
+            assert_eq!(frame.active().read(cx).atelier(), atelier);
+            assert!(atelier.read(cx).busy());
+            frame.close(1, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(atelier.read_with(cx, |atelier, _| atelier.busy()));
+        let status = |cx: &mut gpui_kit::VisualTestContext| {
+            frame.read_with(cx, |frame, cx| frame.active().read(cx).status().to_owned())
+        };
+        assert!(status(cx).contains("continue sa tâche"), "{}", status(cx));
+
+        // Fermer la dernière fenêtre l'arrêterait : Kiln le dit une fois.
+        frame.update(cx, |frame, cx| assert!(!frame.confirm_close(cx)));
+        assert!(status(cx).contains("« Corrige »"), "{}", status(cx));
+        frame.update(cx, |frame, cx| assert!(frame.confirm_close(cx)));
+
+        atelier.update(cx, |atelier, cx| atelier.finish(&id, cx));
+        cx.run_until_parked();
+        let shown = cx.shown_system_notifications();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].body.as_ref(), "« Corrige » a échoué");
+        assert!(status(cx).ends_with("« Corrige » a échoué"));
+
+        cx.simulate_system_notification_response(gpui_kit::SystemNotificationResponse {
+            tag: shown[0].tag.clone(),
+            action_id: None,
+        });
+        cx.run_until_parked();
+        frame.read_with(cx, |frame, cx| {
+            assert_eq!(frame.projects.len(), 2);
+            let active = frame.active();
+            let active = active.read(cx);
+            assert_eq!(active.root(), Some(second.as_path()));
+            assert_eq!(active.atelier(), atelier);
+            assert_eq!(atelier.read(cx).selected(), Some(id.as_str()));
         });
     }
 }

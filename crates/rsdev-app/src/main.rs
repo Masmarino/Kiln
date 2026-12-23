@@ -2,6 +2,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod appearance;
 mod atelier_view;
+mod background;
 mod commit;
 mod conflicts;
 mod database_view;
@@ -44,6 +45,9 @@ fn main() {
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            // Sans elle, Windows refuse les notifications.
+            cx.set_app_identity("com.skolln.Kiln", "Kiln");
+            background::listen(cx);
             appearance::register_grammars();
             appearance::init(true, cx);
             workspace::bind_keys(cx);

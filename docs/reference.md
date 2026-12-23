@@ -348,7 +348,14 @@ panneau.
   - Sur Mac, un serveur que vous démarrez **après** l'agent lui répond, sauf aux ports habituels des bases de données (5432,
     3306, 27017…). Démarrez les vôtres avant la tâche.
 - Le projet doit être approuvé, et l'envoi de son code à Anthropic accepté, une fois par projet.
-- Fermer Kiln, ou changer de projet, arrête les tâches en cours. On les retrouve, arrêtées, au lancement suivant.
+- **Sans vous** : une tâche continue si vous changez d'onglet, remplacez son projet, fermez son onglet ou une des fenêtres. Rouvrez
+  le projet pour la retrouver.
+  - Quand elle finit, échoue ou attend un accord, Kiln le dit en bas de la fenêtre, et par une notification du système si vous
+    ne regardez pas son projet. Cliquer dessus ouvre la tâche ; un accord ne se donne que dans Kiln.
+  - Quitter Kiln, fermer sa dernière fenêtre ou le mettre à jour arrête les tâches : il prévient une fois, et il faut le
+    redemander dans les 30 secondes. On les retrouve, arrêtées, au lancement suivant. Éteindre l'ordinateur les arrête aussi.
+  - Le système peut demander d'autoriser les notifications de Kiln, la première fois. Sous Windows, une icône épinglée à la
+    barre des tâches avant la 0.4.0 est à épingler de nouveau : Kiln s'afficherait à côté d'elle.
 - **Contrôles** : une tâche finie est contrôlée avant d'être relue, et on peut les arrêter ou les relancer.
   - *Audit* : les constats de l'audit de sécurité absents au départ, et eux seuls.
   - *Dépendances* : celles qui sont nouvelles ou changent de version, avec leurs failles connues. Leurs noms et versions sont

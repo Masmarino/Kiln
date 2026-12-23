@@ -174,6 +174,12 @@ fn install(cx: &mut App) {
     for workspace in &open {
         ready &= workspace.update(cx, |w, cx| w.confirm_update(cx));
     }
+    if let Some(warning) = crate::background::warning("mettez à jour de nouveau", cx) {
+        for workspace in &open {
+            workspace.update(cx, |w, cx| w.warn(warning.clone(), ready, cx));
+        }
+        ready = false;
+    }
     updates.update(cx, |this, cx| {
         this.wanted = false;
         this.installing = ready;

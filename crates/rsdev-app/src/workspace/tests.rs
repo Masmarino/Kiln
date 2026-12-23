@@ -129,10 +129,10 @@ fn a_folder_cannot_replace_unsaved_work(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     workspace.update_in(cx, |this, window, cx| {
-        this.set_root(other.clone(), cx);
+        this.set_root(other.clone(), window, cx);
         assert_eq!(this.root(), Some(root.as_path()));
         this.save(&Save, window, cx);
-        this.set_root(other.clone(), cx);
+        this.set_root(other.clone(), window, cx);
         assert_eq!(this.root(), Some(other.as_path()));
         assert!(this.tabs.is_empty());
     });
@@ -410,5 +410,28 @@ fn breakpoints_follow_inserted_lines_and_come_back_when_discarded(cx: &mut TestA
         this.close(0, window, cx);
         this.close(0, window, cx);
         assert_eq!(this.bookmarks[&path].first(), Some(&0));
+    });
+}
+
+/// Remplacer le projet n'arrête pas sa tâche : on la retrouve en y revenant.
+#[gpui_kit::test]
+fn a_task_continues_when_its_project_is_replaced(cx: &mut TestAppContext) {
+    let (_dir, root) = project();
+    let (_other, other) = project();
+    let (workspace, cx) = open(cx, &root);
+    workspace.update_in(cx, |this, window, cx| {
+        let first = this.atelier();
+        // Sans tâche, l'atelier suit simplement le projet.
+        this.set_root(other.clone(), window, cx);
+        assert_eq!(this.atelier(), first);
+        this.set_root(root.clone(), window, cx);
+        first.update(cx, |atelier, _| atelier.pretend("Corrige"));
+        this.set_root(other.clone(), window, cx);
+        assert_ne!(this.atelier(), first);
+        assert_eq!(this.atelier().read(cx).root(), Some(other.as_path()));
+        assert!(first.read(cx).busy() && !this.atelier().read(cx).busy());
+        this.set_root(root.clone(), window, cx);
+        assert_eq!(this.atelier(), first);
+        assert!(first.read(cx).busy());
     });
 }

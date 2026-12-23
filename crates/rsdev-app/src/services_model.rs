@@ -69,23 +69,13 @@ pub fn shared(cx: &mut App) -> Entity<Model> {
 }
 
 /// Prévient hors de la fenêtre qu'un service s'est arrêté sur une erreur.
-fn notify_system(name: &str) {
-    if cfg!(all(target_os = "macos", not(test))) {
-        // Le nom est passé en argument : il n'est jamais interprété comme du script.
-        rsdev_core::platform::command("osascript")
-            .args(["-e", "on run argv", "-e"])
-            .arg("display notification (item 1 of argv) with title \"Kiln\"")
-            .args(["-e", "end run"])
-            .arg(format!("{name} s'est arrêté sur une erreur"))
-            .spawn()
-            .ok();
-    } else if cfg!(all(target_os = "linux", not(test))) {
-        rsdev_core::platform::command("notify-send")
-            .arg("Kiln")
-            .arg(format!("{name} s'est arrêté sur une erreur"))
-            .spawn()
-            .ok();
-    }
+fn notify_system(service: &Service, cx: &App) {
+    cx.show_system_notification(SystemNotification {
+        tag: format!("service:{}", service.id).into(),
+        title: "Kiln".into(),
+        body: format!("{} s'est arrêté sur une erreur", service.draft.name).into(),
+        actions: Vec::new(),
+    });
 }
 
 impl Model {
@@ -180,7 +170,7 @@ impl Model {
                             .iter()
                             .any(|s| s.id == service.id && s.status != Status::Failed);
                     if failed_now {
-                        notify_system(&service.draft.name);
+                        notify_system(service, cx);
                         cx.emit(ServicesEvent::Report(format!(
                             "{} s'est arrêté sur une erreur",
                             service.draft.name
