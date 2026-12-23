@@ -100,7 +100,7 @@ pub struct State {
     pub atelier_projects: Vec<PathBuf>,
     /// Les outils que la fenêtre d'installation a déjà proposés : elle ne revient d'elle-même que pour un nouveau.
     pub tools_offered: std::collections::BTreeSet<String>,
-    /// Ne pas chercher de mise à jour au démarrage.
+    /// Ne pas chercher de mise à jour régulièrement.
     pub no_update_check: bool,
     pub assistant: AssistantSettings,
     /// Les dossiers ouverts, le dernier en premier.

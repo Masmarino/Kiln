@@ -762,9 +762,6 @@ pub struct Workspace {
     ssh_host: Option<String>,
     plugins: Vec<rsdev_core::plugins::Plugin>,
     assistant_job: Option<assistant::Job>,
-    update_release: Option<rsdev_core::update::Release>,
-    /// Une version téléchargée et vérifiée, prête à remplacer l'application.
-    ready_update: Option<rsdev_core::update::Package>,
     /// La fenêtre des outils des langages.
     tools: Option<tools::ToolsScreen>,
     /// Le passage d'un arrêt à l'autre (Tab) d'un extrait qui vient d'être inséré, avec l'onglet concerné.
@@ -896,6 +893,7 @@ impl Workspace {
         let watch = cx.new(|cx| InputState::new(window, cx).placeholder("Suivre une expression…"));
         let settings_search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Chercher un réglage…"));
+        let updates = crate::updates::shared(cx);
         let subscriptions = vec![
             // Le thème du système change : on le suit si c'est le réglage choisi.
             cx.observe_window_appearance(window, |this, window, cx| {
@@ -982,6 +980,7 @@ impl Workspace {
                 }
             }),
             cx.subscribe(&tree, |this, _, event, cx| this.on_tree_event(event, cx)),
+            cx.observe(&updates, |_, _, cx| cx.notify()),
             // Au retour dans la fenêtre, le disque a pu changer (terminal, git, autre éditeur).
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
@@ -1015,8 +1014,6 @@ impl Workspace {
             ssh_host: None,
             plugins: Vec::new(),
             assistant_job: None,
-            update_release: None,
-            ready_update: None,
             tools: None,
             snippet_session: None,
             plugin_errors: Vec::new(),
@@ -2016,9 +2013,7 @@ impl Workspace {
                 cx.listener(|this, _: &PluginsManage, window, cx| this.plugins_manage(window, cx)),
             )
             .on_action(cx.listener(|this, _: &PluginsRun, window, cx| this.plugins_run(window, cx)))
-            .on_action(
-                cx.listener(|this, _: &CheckUpdate, window, cx| this.check_update(window, cx)),
-            )
+            .on_action(cx.listener(|this, _: &CheckUpdate, _, cx| this.check_update(cx)))
             .on_action(cx.listener(|this, _: &ShowTools, _, cx| this.show_tools(cx)))
             .on_action(cx.listener(|this, _: &InstallUpdate, _, cx| this.install_update(cx)))
             .on_action(

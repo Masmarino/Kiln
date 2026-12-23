@@ -28,7 +28,7 @@ impl Workspace {
         if self.store.is_some() && new_tool {
             self.offer_tools(cx);
         }
-        self.check_update_quietly(cx);
+        crate::updates::start(self.store.as_deref(), self.state.no_update_check, cx);
     }
 
     pub(super) fn show_tools(&mut self, cx: &mut Context<Self>) {

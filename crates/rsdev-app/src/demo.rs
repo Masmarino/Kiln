@@ -3,7 +3,7 @@
 //! Commandes séparées par `;` : `open:chemin[:ligne[:colonne]]`, `find:texte`, `grep:texte`,
 //! `run:commande`, `term:commande`, `type:texte`, `keys:texte`, `drag:x1,y1,x2,y2`, `definition`,
 //! `key:raccourci`, `click:x,y`, `rclick:x,y`, `move:x,y` (points de la fenêtre), `wait:secondes`,
-//! `front` (ramène la fenêtre devant), `tab:dossier` (nouvel onglet de projet),
+//! `update:état` (le bouton de mise à jour), `front` (ramène la fenêtre devant), `tab:dossier` (nouvel onglet de projet),
 //! `shot:fichier.png` (compilé avec `--features capture`).
 
 use std::time::Duration;
@@ -58,6 +58,11 @@ fn step(name: &str, value: &str, frame: &Entity<Frame>, window: &mut Window, cx:
             if let Err(error) = saved {
                 eprintln!("capture impossible : {error}");
             }
+            return;
+        }
+        // Le bouton de mise à jour : « disponible », « progression » ou « echec ».
+        "update" => {
+            crate::updates::shared(cx).update(cx, |updates, cx| updates.example(value, cx));
             return;
         }
         "front" => {

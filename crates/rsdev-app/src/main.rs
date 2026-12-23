@@ -28,6 +28,7 @@ mod terminal;
 mod tests_view;
 mod tray;
 mod tree;
+mod updates;
 mod widgets;
 mod workspace;
 

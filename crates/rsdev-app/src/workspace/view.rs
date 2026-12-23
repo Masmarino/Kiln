@@ -29,7 +29,7 @@ fn tool(id: &'static str, glyph: &str, tip: &'static str) -> Button {
 impl Workspace {
     /// Les éléments cliquables de la barre sont opaques (`occlude`) : sous Windows, toute la barre est une zone « déplacer la
     /// fenêtre » pour le système, qui prend les clics (et agrandit la fenêtre au double clic) sauf là où un élément la masque.
-    fn render_title(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_title(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let project = self.render_project_chip(cx);
         let branch = (!self.git.branch.is_empty()).then(|| {
             h_flex()
@@ -107,10 +107,16 @@ impl Workspace {
                     .text_color(cx.theme().success)
                     .on_click(cx.listener(|this, _, window, cx| this.start_debugging(window, cx))),
             );
+        // Dans une fenêtre étroite, le bouton de mise à jour perd son texte plutôt que de repousser la recherche.
+        let compact = window.viewport_size().width < px(1300.);
+        let update = crate::updates::shared(cx)
+            .read(cx)
+            .render_button(compact, cx);
         let right = h_flex()
             .occlude()
             .gap_1()
             .pr_2()
+            .children(update.map(|button| div().pr_1().child(button)))
             .child(run)
             .child(
                 tool("theme", "sun-moon", "Thème clair ou sombre")
@@ -1191,16 +1197,6 @@ impl Workspace {
                             })
                             .on_click(cx.listener(|this, _, window, cx| this.ask_line(window, cx)))
                     }))
-                    .children(self.ready_update.as_ref().map(|package| {
-                        pill("ready-update", cx)
-                            .text_color(cx.theme().primary)
-                            .child(format!("Kiln {} prêt — installer", package.version))
-                            .tooltip(|window, cx| {
-                                Tooltip::new("Redémarrer Kiln sur la nouvelle version")
-                                    .build(window, cx)
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| this.install_update(cx)))
-                    }))
                     .children((self.usage.own_bytes > 0).then(|| {
                         let usage = self.usage;
                         let size = rsdev_core::system::size_label;
@@ -1242,7 +1238,7 @@ impl Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let editor = match self.tabs.get(self.active) {
             Some(tab) => {
                 let path = tab.document.path().to_path_buf();
@@ -1442,7 +1438,7 @@ impl Render for Workspace {
             ))
             .track_focus(&self.focus)
             .relative()
-            .child(self.render_title(cx))
+            .child(self.render_title(window, cx))
             .children(self.render_projects(cx).filter(|_| !self.zen))
             .children(self.render_trust_bar(cx))
             .children(self.render_operation_bar(cx))

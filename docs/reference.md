@@ -124,19 +124,22 @@ désinstalle et écrit `rapport.txt`.
 
 ## Mises à jour
 
-Au démarrage (réglage dans ⇧⌘A), ou par « Chercher une mise à jour… », Kiln lit la dernière publication GitHub,
-la télécharge et la vérifie, puis affiche « Kiln … prêt — installer » dans la barre d'état. L'installation ferme Kiln,
-échange l'application et la relance ; si la nouvelle version ne démarre pas, l'ancienne revient.
+Kiln lit la dernière publication GitHub au lancement, puis toutes les 6 heures (toutes les heures sous Windows). Une version
+plus récente se télécharge et se vérifie en arrière-plan, et un bouton vert « Mettre à jour » apparaît en haut à droite.
+Un clic ferme Kiln, échange l'application et la relance ; si le fichier n'est pas encore là, le bouton en montre la
+progression. Un fichier non enregistré demande un second clic. En cas d'échec, le bouton devient « Réessayer la mise à
+jour » et sa bulle dit pourquoi ; si la nouvelle version ne démarre pas, l'ancienne revient. « Chercher une mise à jour… »
+cherche tout de suite, et un réglage dans ⇧⌘A coupe la recherche régulière.
 Chaque système prend son fichier dans la publication. Sur Mac, l'application est échangée et relancée ; sous Windows, le
 `.msi` s'installe par-dessus, dans le même dossier (sans retour arrière) ; sous Linux, le `.deb` ou le `.rpm` est
-téléchargé puis installé par vous (`sudo apt install`, `sudo dnf install`).
+téléchargé, et le bouton copie la commande qui l'installe (`sudo apt install`, `sudo dnf install`).
 
 Ne sont acceptées que les versions plus récentes, garanties par un manifeste signé (Ed25519) et, quand l'application en
 place est signée par Apple, par la même équipe. 
 
 L'échange et le retour arrière du Mac sont joués par les tests sur de faux paquets ; sous Windows, la mise à jour d'un
-`.msi` dans un dossier choisi a été essayée, pas l'aide lancée par l'application. Aucune mise à jour depuis une vraie
-publication n'a été essayée.
+`.msi` dans un dossier choisi a été essayée, pas l'aide lancée par l'application. Sur Mac, le passage d'une
+vraie publication à la suivante (0.2.0 à 0.3.0) a été fait depuis l'application.
 
 ## Langages
 
@@ -948,7 +951,7 @@ les paquets Linux (`scripts/build-linux.sh`) et ceux de Windows (`target/windows
 - [ ] Sauvegarder la clé privée des mises à jour (dans le trousseau du Mac).
 - [ ] Installer depuis l'image sur un Mac vierge : outils d'Apple, Homebrew, rustup, Node et JDK n'ont jamais été
       installés par l'assistant (ils étaient déjà là), l'Instant Client d'Oracle jamais téléchargé.
-- [ ] Vérifier la mise à jour de bout en bout : installer la 0.2.0 puis passer à la 0.3.0 depuis l'application.
+- [x] Vérifier la mise à jour de bout en bout : installer la 0.2.0 puis passer à la 0.3.0 depuis l'application.
 - [ ] Essayer l'atelier sur un Linux installé à même la machine, avec un vrai compte (essayé dans WSL, face à un faux serveur).
 
 ### Windows et Linux
