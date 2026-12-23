@@ -1,7 +1,7 @@
 //! Le panneau « Atelier » : confier une tâche à un agent dans une copie du projet, suivre, accorder, arrêter.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeSet, HashMap, VecDeque},
     path::PathBuf,
 };
 
@@ -34,13 +34,28 @@ pub enum AtelierEvent {
     Consent,
     /// À dire même si le panneau est fermé.
     Notice(String),
+    /// Les adresses permises au projet ont changé : les garder.
+    Hosts(BTreeSet<String>),
     /// Relire les changements de cette tâche, dans cette copie.
     Review(Box<Record>, Workcopy),
 }
 
+/// Les accords attendus, dans l'ordre.
+type Asked = VecDeque<(Request, oneshot::Sender<bool>)>;
+
+/// Jusqu'où vaut une réponse.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reply {
+    No,
+    /// Une fois pour une action ; pour toute la tâche, quand c'est une adresse.
+    Yes,
+    /// Une adresse, pour toutes les tâches du projet.
+    Project,
+}
+
 /// Une tâche en cours : les accords qu'elle attend, dans l'ordre. La lâcher l'arrête et refuse le reste.
 struct Running {
-    asked: VecDeque<(Request, oneshot::Sender<bool>)>,
+    asked: Asked,
     _stop: oneshot::Sender<()>,
     _reading: Task<()>,
 }
@@ -48,6 +63,7 @@ struct Running {
 /// Des contrôles en cours, et l'étape où ils en sont. Les lâcher les arrête.
 struct Checking {
     step: String,
+    asked: Asked,
     stop: Option<oneshot::Sender<()>>,
     _reading: Task<()>,
 }
@@ -61,6 +77,8 @@ pub struct Atelier {
     /// Le projet est approuvé, et l'envoi de son code à l'agent accepté.
     trusted: bool,
     consent: bool,
+    /// Les adresses permises à toutes les tâches du projet.
+    hosts: BTreeSet<String>,
     agent: Option<Result<Agent, Vec<Missing>>>,
     checking: Option<Task<()>>,
     installing: bool,
@@ -116,6 +134,7 @@ impl Atelier {
             store: None,
             trusted: false,
             consent: false,
+            hosts: BTreeSet::new(),
             agent: None,
             checking: None,
             installing: false,
@@ -153,6 +172,7 @@ impl Atelier {
         self.records.clear();
         self.selected = None;
         self.consent = false;
+        self.hosts.clear();
         self.root = Some(root);
         self.store = None;
     }
@@ -169,9 +189,35 @@ impl Atelier {
         self.consent = consent;
     }
 
+    pub fn set_hosts(&mut self, hosts: BTreeSet<String>) {
+        self.hosts = hosts;
+    }
+
+    /// N'est plus permise au projet. Une tâche en cours garde ce qu'elle avait au départ.
+    fn forget_host(&mut self, host: &str, cx: &mut Context<Self>) {
+        if self.hosts.remove(host) {
+            cx.emit(AtelierEvent::Hosts(self.hosts.clone()));
+            cx.notify();
+        }
+    }
+
+    /// Les adresses que cette tâche peut joindre, en plus des dépôts de paquets.
+    fn opened(&self, record: &Record) -> Vec<String> {
+        self.hosts.union(&record.hosts).cloned().collect()
+    }
+
+    /// Ce que cette tâche, ou ses contrôles, attendent de l'utilisateur.
+    fn asked(&self, id: &str) -> Option<&Request> {
+        let running = self.running.get(id).and_then(|r| r.asked.front());
+        let asked = running.or_else(|| self.controls.get(id).and_then(|c| c.asked.front()));
+        asked.map(|(request, _)| request)
+    }
+
     /// Une tâche attend une réponse.
     pub fn waiting(&self) -> bool {
-        self.running.values().any(|r| !r.asked.is_empty())
+        let mut asked = (self.running.values().map(|r| &r.asked))
+            .chain(self.controls.values().map(|c| &c.asked));
+        asked.any(|asked| !asked.is_empty())
     }
 
     /// Relit les tâches gardées et cherche l'agent.
@@ -329,11 +375,12 @@ impl Atelier {
         &mut self,
         record: &Record,
         store: &std::path::Path,
-        agent: Agent,
+        mut agent: Agent,
         next: Option<&str>,
         cx: &mut Context<Self>,
     ) {
         let id = record.id.clone();
+        agent.hosts.extend(self.opened(record));
         let taches::Live { mut signals, stop } = taches::start(record, store, agent, next);
         let key = id.clone();
         let reading = cx.spawn(async move |this, cx| {
@@ -379,6 +426,7 @@ impl Atelier {
         };
         match signal {
             Signal::Said(text) => record.say(Line::Said(text)),
+            Signal::Refused(host) => record.say(Line::Refused(host)),
             Signal::Session(session) => {
                 record.session = Some(session);
                 // Tout de suite : si Kiln se ferme en route, l'agent pourra reprendre.
@@ -387,17 +435,21 @@ impl Atelier {
                 }
             }
             Signal::Asked { request, reply } => {
-                cx.emit(AtelierEvent::Notice(format!(
-                    "Atelier : « {} » attend votre accord",
-                    record.title()
-                )));
+                let title = record.title();
                 if let Some(running) = self.running.get_mut(id) {
                     running.asked.push_back((request, reply));
                 }
+                self.call(&title, cx);
             }
             Signal::Ended(state) => self.end(id, state, cx),
         }
         cx.notify();
+    }
+
+    fn call(&self, title: &str, cx: &mut Context<Self>) {
+        cx.emit(AtelierEvent::Notice(format!(
+            "Atelier : « {title} » attend votre accord"
+        )));
     }
 
     fn end(&mut self, id: &str, state: State, cx: &mut Context<Self>) {
@@ -431,14 +483,15 @@ impl Atelier {
 
     /// Audit, dépendances et tests sur la copie, avant la relecture.
     fn control(&mut self, id: &str, cx: &mut Context<Self>) {
-        let record = self.records.iter().find(|r| r.id == id);
-        let copy = record
-            .zip(self.store.as_ref())
-            .and_then(|(r, s)| r.workcopy(s));
+        let Some(record) = self.records.iter().find(|r| r.id == id) else {
+            return;
+        };
+        let (hosts, title) = (self.opened(record), record.title());
+        let copy = self.store.as_ref().and_then(|store| record.workcopy(store));
         let (Some(copy), true) = (copy, self.trusted) else {
             return;
         };
-        let controles::Checking { mut signals, stop } = controles::start(copy);
+        let controles::Checking { mut signals, stop } = controles::start(copy, hosts);
         let key = id.to_owned();
         let reading = cx.spawn(async move |this, cx| {
             while let Some(signal) = signals.next().await {
@@ -447,6 +500,15 @@ impl Atelier {
                         controles::Signal::Step(step) => {
                             if let Some(checking) = this.controls.get_mut(&key) {
                                 checking.step = step;
+                            }
+                        }
+                        controles::Signal::Asked { request, reply } => {
+                            // Arrêtés entre-temps : lâcher la réponse vaut un refus.
+                            if let Some(checking) = this.controls.get_mut(&key)
+                                && checking.stop.is_some()
+                            {
+                                checking.asked.push_back((request, reply));
+                                this.call(&title, cx);
                             }
                         }
                         controles::Signal::Done(checks) => this.controlled(&key, *checks, cx),
@@ -462,6 +524,7 @@ impl Atelier {
             id.to_owned(),
             Checking {
                 step: "Contrôles".into(),
+                asked: VecDeque::new(),
                 stop: Some(stop),
                 _reading: reading,
             },
@@ -541,15 +604,36 @@ impl Atelier {
         }
     }
 
-    fn answer(&mut self, id: &str, allowed: bool, cx: &mut Context<Self>) {
-        let Some((request, reply)) = self.running.get_mut(id).and_then(|r| r.asked.pop_front())
-        else {
+    /// Répond à `shown`, la demande qu'on avait sous les yeux : si une autre a pris sa place entre-temps, rien n'est accordé.
+    fn answer(&mut self, id: &str, shown: &Request, reply: Reply, cx: &mut Context<Self>) {
+        if self.asked(id) != Some(shown) {
+            return;
+        }
+        let running = self.running.get_mut(id).map(|r| &mut r.asked);
+        let asked = running
+            .filter(|asked| !asked.is_empty())
+            .or_else(|| self.controls.get_mut(id).map(|c| &mut c.asked));
+        let Some((request, answer)) = asked.and_then(VecDeque::pop_front) else {
             return;
         };
-        reply.send(allowed).ok();
+        let allowed = reply != Reply::No;
         if let Some(record) = self.records.iter_mut().find(|r| r.id == id) {
-            record.say(Line::Asked(request.title, allowed));
+            if !request.network {
+                record.say(Line::Asked(request.title, allowed));
+            } else {
+                record.say(Line::Address(request.title.clone(), allowed));
+                if reply == Reply::Yes {
+                    record.hosts.insert(request.title);
+                } else if reply == Reply::Project && self.hosts.insert(request.title) {
+                    cx.emit(AtelierEvent::Hosts(self.hosts.clone()));
+                }
+                // Tout de suite : les contrôles, ou une suite après une coupure, en ont besoin.
+                if let Some(store) = &self.store {
+                    record.save(store).ok();
+                }
+            }
         }
+        answer.send(allowed).ok();
         cx.notify();
     }
 
@@ -582,14 +666,11 @@ impl Atelier {
     }
 
     fn status(&self, record: &Record) -> (String, bool) {
-        let asked = self
-            .running
-            .get(&record.id)
-            .is_some_and(|r| !r.asked.is_empty());
+        let asked = self.asked(&record.id).is_some();
         let changes = self.changes.get(&record.id).map_or(0, Vec::len);
         let text = match &record.state {
+            _ if asked => "Attend votre accord".to_owned(),
             _ if self.controls.contains_key(&record.id) => "Contrôles en cours".to_owned(),
-            State::Running if asked => "Attend votre accord".to_owned(),
             State::Running => format!(
                 "En cours, {}",
                 duration(taches::now().saturating_sub(record.started))
@@ -759,7 +840,7 @@ impl Atelier {
                         .child("Envoyer du code de ce projet à Anthropic ?"),
                 )
                 .child(Self::note(
-                    "Claude Code lit une copie du projet et en envoie des extraits à Anthropic pour travailler. Les fichiers ignorés par Git, comme les .env, ne sont pas dans la copie. Il a accès à Internet.",
+                    "Claude Code lit une copie du projet et en envoie des extraits à Anthropic pour travailler. Les fichiers ignorés par Git, comme les .env, ne sont pas dans la copie. Sur Internet, il ne joint qu'Anthropic et les dépôts de paquets, et Kiln vous demande pour le reste.",
                     cx,
                 ))
                 .child(h_flex().child(
@@ -797,6 +878,33 @@ impl Atelier {
                     cx,
                 )),
         )
+        .children((!self.hosts.is_empty()).then(|| {
+            v_flex()
+                .gap_1()
+                .pt_2()
+                .child(Self::note(
+                    "Adresses que vous avez autorisées pour ce projet",
+                    cx,
+                ))
+                .children(self.hosts.iter().enumerate().map(|(ix, host)| {
+                    let forget = host.clone();
+                    h_flex()
+                        .gap_2()
+                        .text_sm()
+                        .child(div().min_w_0().font_family(MONO).child(host.clone()))
+                        .child(
+                            Button::new(("atelier-forget", ix))
+                                .label("Retirer")
+                                .xsmall()
+                                .ghost()
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.forget_host(&forget, cx)
+                                    }),
+                                ),
+                        )
+                }))
+        }))
     }
 
     /// Une ligne de contrôle : un signe, ce qui est contrôlé, et le résultat.
@@ -930,6 +1038,7 @@ impl Atelier {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(checking) = this.controls.get_mut(&id) {
                                     checking.stop = None;
+                                    checking.asked.clear();
                                 }
                                 cx.notify();
                             })),
@@ -1034,7 +1143,6 @@ impl Atelier {
     fn render_task(&self, record: &Record, cx: &mut Context<Self>) -> Div {
         let id = record.id.clone();
         let running = record.state == State::Running;
-        let asked = self.running.get(&id).and_then(|r| r.asked.front());
         let (status, _) = self.status(record);
         let act = |id: &str| id.to_owned();
         let (stop, remove, review) = (act(&id), act(&id), act(&id));
@@ -1077,9 +1185,16 @@ impl Atelier {
                     .map(|b| if sure { b.danger() } else { b.ghost() })
                     .on_click(cx.listener(move |this, _, _, cx| this.remove(&remove, cx)))
             });
-        let request = asked.map(|(request, _)| {
-            let (yes, no) = (act(&id), act(&id));
+        let request = self.asked(&id).cloned().map(|request| {
+            let button = |name, label, reply, cx: &mut Context<Self>| {
+                let (id, request) = (id.clone(), request.clone());
+                Button::new(name).label(label).small().on_click(
+                    cx.listener(move |this, _, _, cx| this.answer(&id, &request, reply, cx)),
+                )
+            };
             let verb = match request.kind.as_str() {
+                _ if request.network && !running => "Les tests veulent joindre cette adresse",
+                _ if request.network => "Un programme de la tâche veut joindre cette adresse",
                 "execute" => "L'agent veut lancer cette commande",
                 "edit" | "delete" | "move" => "L'agent veut modifier un fichier",
                 "fetch" => "L'agent veut lire une page sur Internet",
@@ -1112,28 +1227,30 @@ impl Atelier {
                     )
                     .text_color(cx.theme().warning)
                 }))
-                .child(
+                .children(request.network.then(|| {
+                    Self::note(
+                        "Elle pourra recevoir du code du projet : n'autorisez que ce que vous reconnaissez.",
+                        cx,
+                    )
+                }))
+                .child(if request.network {
                     h_flex()
                         .gap_2()
                         .child(
-                            Button::new("atelier-yes")
-                                .label("Autoriser")
-                                .small()
-                                .primary()
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.answer(&yes, true, cx)),
-                                ),
+                            button("atelier-yes", "Autoriser pour cette tâche", Reply::Yes, cx)
+                                .primary(),
                         )
                         .child(
-                            Button::new("atelier-no")
-                                .label("Refuser")
-                                .small()
-                                .outline()
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.answer(&no, false, cx)),
-                                ),
-                        ),
-                )
+                            button("atelier-project", "Pour tout le projet", Reply::Project, cx)
+                                .outline(),
+                        )
+                        .child(button("atelier-no", "Refuser", Reply::No, cx).outline())
+                } else {
+                    h_flex()
+                        .gap_2()
+                        .child(button("atelier-yes", "Autoriser", Reply::Yes, cx).primary())
+                        .child(button("atelier-no", "Refuser", Reply::No, cx).outline())
+                })
         });
         let failure = match &record.state {
             State::Failed(why) => Some(
@@ -1217,6 +1334,34 @@ impl Atelier {
                         }),
                 )
                 .child(div().min_w_0().font_family(MONO).child(title.clone())),
+            Line::Address(host, allowed) => h_flex()
+                .gap_2()
+                .items_start()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(
+                    icon(if *allowed { "check" } else { "x" })
+                        .xsmall()
+                        .text_color(if *allowed {
+                            cx.theme().success
+                        } else {
+                            cx.theme().danger
+                        }),
+                )
+                .child(if *allowed {
+                    "Adresse autorisée"
+                } else {
+                    "Adresse refusée"
+                })
+                .child(div().min_w_0().font_family(MONO).child(host.clone())),
+            Line::Refused(host) => h_flex()
+                .gap_2()
+                .items_start()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(icon("x").xsmall().text_color(cx.theme().danger))
+                .child("Adresse refusée")
+                .child(div().min_w_0().font_family(MONO).child(host.clone())),
         });
         let ready = !running && !self.controls.contains_key(&id);
         let next = ready.then(|| {
@@ -1324,10 +1469,18 @@ impl Render for Atelier {
 mod tests {
     // Pas de `super::*` : il ramènerait la macro `test` de GPUI, que `#[test]` appellerait en boucle.
     use super::{
-        Agent, Atelier, Checking, Checks, Line, Request, Running, Signal, State, duration, outils,
-        taches,
+        Agent, Atelier, AtelierEvent, Checking, Checks, Line, Reply, Request, Running, Signal,
+        State, duration, outils, taches,
     };
     use gpui_kit::TestAppContext;
+
+    fn execute(title: &str) -> Request {
+        Request {
+            title: title.into(),
+            kind: "execute".into(),
+            network: false,
+        }
+    }
 
     fn project() -> tempfile::TempDir {
         tempfile::tempdir().unwrap()
@@ -1384,16 +1537,15 @@ mod tests {
             let mut answers = Vec::new();
             for title in ["un", "deux", "trois"] {
                 let (reply, answer) = futures::channel::oneshot::channel();
-                let request = Request {
-                    title: title.into(),
-                    kind: "execute".into(),
-                };
+                let request = execute(title);
                 this.receive(&id, Signal::Asked { request, reply }, cx);
                 answers.push(answer);
             }
             assert!(this.waiting());
-            this.answer(&id, true, cx);
-            this.answer(&id, false, cx);
+            this.answer(&id, &execute("un"), Reply::Yes, cx);
+            // Cliqué sur ce qui n'est plus affiché : rien n'est accordé.
+            this.answer(&id, &execute("un"), Reply::Yes, cx);
+            this.answer(&id, &execute("deux"), Reply::No, cx);
             assert_eq!(answers[0].try_recv(), Ok(Some(true)));
             assert_eq!(answers[1].try_recv(), Ok(Some(false)));
             assert_eq!(
@@ -1408,6 +1560,64 @@ mod tests {
             assert!(answers[2].try_recv().is_err() && !this.waiting());
             assert_eq!(this.records[0].state, State::Stopped);
         });
+    }
+
+    /// Un agent peut nommer sa commande comme une adresse : seule une demande de Kiln en ouvre une.
+    #[gpui_kit::test]
+    fn an_address_is_kept_for_the_task_or_the_project(cx: &mut TestAppContext) {
+        let dir = project();
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(Atelier::new);
+        let told = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let heard = told.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event: &AtelierEvent, _| {
+                if let AtelierEvent::Hosts(hosts) = event {
+                    heard.borrow_mut().push(hosts.clone());
+                }
+            })
+            .detach();
+        });
+        let store = dir.path().join("taches");
+        view.update(cx, |this, cx| {
+            this.set_project(dir.path().to_owned());
+            this.store = Some(store.clone());
+            let record = taches::Record::new(dir.path(), "Corrige");
+            let id = record.id.clone();
+            this.records.push(record);
+            // Les contrôles demandent comme l'agent.
+            this.controls.insert(
+                id.clone(),
+                Checking {
+                    step: "Tests".into(),
+                    asked: Default::default(),
+                    stop: None,
+                    _reading: gpui_kit::Task::ready(()),
+                },
+            );
+            let mut ask = |this: &mut Atelier, request: &Request, reply| {
+                let (send, mut answer) = futures::channel::oneshot::channel();
+                let asked = &mut this.controls.get_mut(&id).unwrap().asked;
+                asked.push_back((request.clone(), send));
+                assert_eq!(this.status(&this.records[0]).0, "Attend votre accord");
+                this.answer(&id, request, reply, cx);
+                answer.try_recv().unwrap()
+            };
+            let site = |host: &str| Request::network(host.into());
+            assert_eq!(ask(this, &execute("faux.fr"), Reply::Yes), Some(true));
+            assert_eq!(ask(this, &site("non.fr"), Reply::No), Some(false));
+            assert_eq!(ask(this, &site("tache.fr"), Reply::Yes), Some(true));
+            assert_eq!(ask(this, &site("projet.fr"), Reply::Project), Some(true));
+            assert_eq!(this.opened(&this.records[0]), ["projet.fr", "tache.fr"]);
+            let other = taches::Record::new(dir.path(), "Autre");
+            assert_eq!(this.opened(&other), ["projet.fr"]);
+            let kept = &taches::list(&store, dir.path())[0];
+            assert_eq!(kept.hosts, ["tache.fr".to_owned()].into());
+            this.forget_host("projet.fr", cx);
+            assert!(this.opened(&other).is_empty());
+        });
+        let told: Vec<usize> = told.borrow().iter().map(|hosts| hosts.len()).collect();
+        assert_eq!(told, [1, 0]);
     }
 
     #[gpui_kit::test]
@@ -1427,6 +1637,7 @@ mod tests {
                 id.clone(),
                 Checking {
                     step: "Audit".into(),
+                    asked: Default::default(),
                     stop: None,
                     _reading: gpui_kit::Task::ready(()),
                 },

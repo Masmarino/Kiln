@@ -241,8 +241,11 @@ impl Workspace {
         // Les réglages ne sont lus qu'après l'ouverture du projet : l'accord se relit ici.
         let consent =
             (self.root.as_ref()).is_some_and(|root| self.state.atelier_projects.contains(root));
+        let hosts = (self.root.as_ref()).and_then(|root| self.state.atelier_hosts.get(root));
+        let hosts = hosts.cloned().unwrap_or_default();
         self.atelier.update(cx, |view, cx| {
             view.set_consent(consent);
+            view.set_hosts(hosts);
             view.open(cx);
         });
         cx.notify();
@@ -271,6 +274,16 @@ impl Workspace {
                         view.set_consent(true);
                         cx.notify();
                     });
+                }
+            }
+            AtelierEvent::Hosts(hosts) => {
+                if let Some(root) = self.root.clone() {
+                    if hosts.is_empty() {
+                        self.state.atelier_hosts.remove(&root);
+                    } else {
+                        self.state.atelier_hosts.insert(root, hosts.clone());
+                    }
+                    self.persist(cx);
                 }
             }
             AtelierEvent::Notice(message) => self.report(message.clone(), cx),

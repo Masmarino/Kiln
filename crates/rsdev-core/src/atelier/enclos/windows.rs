@@ -21,12 +21,13 @@ use mxc_sdk::v1::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Enclosure, Launch, text};
+use super::{
+    super::passerelle::{BRIDGE, Bridge},
+    Enclosure, FAILED, Launch, launcher, text,
+};
 
 /// Le premier argument d'un relais.
 const ASKED: &str = "--enclos";
-/// Le code du relais quand l'enclos n'a pas pu s'ouvrir.
-const FAILED: i32 = 125;
 
 /// Les seules variables transmises : de quoi démarrer un programme Windows, ni jeton ni clé.
 const KEPT: [&str; 20] = [
@@ -63,16 +64,10 @@ struct Contract {
     read: Vec<String>,
     /// Les variables à transmettre, en plus de [`KEPT`].
     names: Vec<String>,
-    line: String,
-}
-
-/// Le programme qui sert de relais, s'il n'est pas celui en cours (les essais).
-static LAUNCHER: OnceLock<PathBuf> = OnceLock::new();
-
-/// Pour les essais, dont le programme ne sait pas être un relais.
-#[doc(hidden)]
-pub fn set_launcher(program: PathBuf) {
-    LAUNCHER.set(program).ok();
+    program: String,
+    args: Vec<String>,
+    /// Le tube de la passerelle.
+    door: Option<String>,
 }
 
 pub(super) fn available() -> Result<(), String> {
@@ -85,22 +80,6 @@ pub(super) fn available() -> Result<(), String> {
         return Ok(());
     }
     Err("ce Windows ne sait pas encore enfermer un agent : l'atelier demande Windows 11 24H2 ou plus récent, à jour".into())
-}
-
-/// Un argument tel que `cmd` puis le programme le relisent. `cmd` ne sait pas protéger un guillemet : il est refusé.
-fn quote(arg: &str) -> Result<String, String> {
-    if arg.contains(['"', '\n', '\r', '\0']) {
-        return Err(format!(
-            "argument impossible à transmettre à l'enclos : {arg}"
-        ));
-    }
-    let plain = |c: char| c.is_ascii_alphanumeric() || "-_./\\:=@+".contains(c);
-    if !arg.is_empty() && arg.chars().all(plain) {
-        return Ok(arg.to_owned());
-    }
-    // Des `\` avant le guillemet fermant le protégeraient.
-    let tail = arg.len() - arg.trim_end_matches('\\').len();
-    Ok(format!("\"{arg}{}\"", "\\".repeat(tail)))
 }
 
 impl Enclosure {
@@ -132,10 +111,6 @@ impl Enclosure {
         let path = std::env::var("PATH").unwrap_or_default();
         let lists = [&path].into_iter().chain(compilers().values());
         read.extend(installed_for_all(lists.flat_map(std::env::split_paths)));
-        let mut line = vec![quote(&text(program)?)?];
-        for arg in args {
-            line.push(quote(arg)?);
-        }
         let contract = Contract {
             keeper: std::process::id(),
             copy: text(&self.copy)?,
@@ -143,15 +118,13 @@ impl Enclosure {
             temp: text(&self.temp)?,
             read,
             names: all.keys().cloned().collect(),
-            line: line.join(" "),
+            program: text(program)?,
+            args: args.to_vec(),
+            door: self.door.as_ref().map(|door| door.0.clone()),
         };
         let contract = serde_json::to_string(&contract).map_err(|e| e.to_string())?;
-        let launcher = match LAUNCHER.get() {
-            Some(program) => program.clone(),
-            None => std::env::current_exe().map_err(|e| e.to_string())?,
-        };
         Ok(Launch {
-            program: launcher,
+            program: launcher()?,
             args: vec![ASKED.to_owned(), contract],
             env: all,
         })
@@ -232,25 +205,32 @@ fn request(
     mut env: BTreeMap<String, String>,
 ) -> Result<ContainerRequest, String> {
     let var = |name: &str| env.get(name).cloned().ok_or(format!("{name} manque"));
-    // Windows range d'office TEMP et LOCALAPPDATA d'un conteneur dans un dossier qu'il ne crée pas : `cmd` les remet. Les
-    // valeurs passent par des variables, qu'il ne relit pas une seconde fois.
-    let (temp, local) = (var("TEMP")?, var("LOCALAPPDATA")?);
-    let shell = PathBuf::from(var("SystemRoot")?)
-        .join("System32")
-        .join("cmd.exe");
-    env.insert("KILN_TEMP".into(), temp);
-    env.insert("KILN_LOCAL".into(), local);
-    env.insert("KILN_LIGNE".into(), contract.line.clone());
-    let command = format!(
-        "\"{}\" /d /v:off /s /c \"set \"TEMP=%KILN_TEMP%\"&set \"TMP=%KILN_TEMP%\"&set \"LOCALAPPDATA=%KILN_LOCAL%\"&%KILN_LIGNE%\"",
-        shell.display()
-    );
+    // Le pont remet en place les variables que Windows range d'office dans un dossier qu'il ne crée pas, puis lance le
+    // programme. Ce qu'il doit savoir passe par une variable : une ligne de commande se relit de trop de façons.
+    let set = [
+        ("TEMP", var("TEMP")?),
+        ("TMP", var("TEMP")?),
+        ("LOCALAPPDATA", var("LOCALAPPDATA")?),
+    ];
+    let bridge = Bridge {
+        door: contract.door.clone(),
+        program: contract.program.clone(),
+        args: contract.args.clone(),
+        set: set.map(|(name, value)| (name.to_owned(), value)).into(),
+    };
+    let bridge = serde_json::to_string(&bridge).map_err(|e| e.to_string())?;
+    env.insert(BRIDGE.into(), bridge);
+    let this = text(&std::env::current_exe().map_err(|e| e.to_string())?)?;
+    let command = format!("\"{this}\"");
+    let mut read = contract.read.clone();
+    read.push(this);
     let network = NetworkPolicy {
         egress: Some(NetworkEgressPolicy {
-            default: Some(NetworkAction::Allow),
+            default: Some(NetworkAction::Deny),
             ..NetworkEgressPolicy::default()
         }),
-        // Ni les serveurs du poste, ni le réseau local ; ceux que l'agent ouvre lui-même répondent.
+        // Ni Internet, ni le réseau local, ni les serveurs du poste ; ceux que l'agent ouvre lui-même répondent. Le relais que
+        // MXC propose les fermerait aussi : la passerelle passe par un tube.
         ingress: Some(NetworkIngressPolicy {
             default: Some(NetworkAction::Deny),
             host_loopback: Some(NetworkAction::Deny),
@@ -264,7 +244,7 @@ fn request(
                 contract.home.clone(),
                 contract.temp.clone(),
             ],
-            readonly_paths: contract.read.clone(),
+            readonly_paths: read,
             denied_paths: Vec::new(),
             clear_policy_on_exit: Some(true),
         }),
@@ -356,21 +336,4 @@ fn die_with(keeper: u32) -> Result<(), String> {
         std::process::exit(FAILED);
     });
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn arguments_reach_the_program_whole() {
-        assert_eq!(quote(r"C:\a\node.exe").unwrap(), r"C:\a\node.exe");
-        assert_eq!(
-            quote(r"C:\Mes projets\a & b").unwrap(),
-            "\"C:\\Mes projets\\a & b\""
-        );
-        assert_eq!(quote(r"C:\a b\").unwrap(), "\"C:\\a b\\\\\"");
-        assert_eq!(quote("").unwrap(), "\"\"");
-        assert!(quote("a\" & calc").is_err() && quote("a\nb").is_err());
-    }
 }

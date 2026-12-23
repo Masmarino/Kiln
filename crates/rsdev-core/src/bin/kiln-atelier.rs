@@ -1,9 +1,9 @@
 //! Essai de l'atelier : confie une tâche à un agent ACP dans une copie du projet, et montre ce qu'il a changé.
 //!
-//! `kiln-atelier <projet> <dossier de la tâche> <accord: oui|non|edits> <arrêt en s, 0 : jamais> <tâche> -- <programme> [arguments]`
+//! `kiln-atelier <projet> <dossier de la tâche> <accord: oui|non|edits|reseau> <arrêt en s, 0 : jamais> <tâche> -- <programme> [arguments]`
 //!
 //! `KILN_ATELIER_LIRE` : les dossiers du programme, séparés comme le `PATH`. `KILN_ATELIER_ENV` : les noms des variables à lui
-//! transmettre, séparés par des virgules.
+//! transmettre, séparés par des virgules. `KILN_ATELIER_HOTES` : les adresses à lui ouvrir en plus, de même.
 
 use std::{io::Write as _, path::PathBuf, time::Duration};
 
@@ -21,7 +21,7 @@ fn start() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cut = args.iter().position(|a| a == "--").unwrap_or(args.len());
     let ([root, target, consent, stop, task], [_, program, rest @ ..]) = args.split_at(cut) else {
-        return Err("usage : kiln-atelier <projet> <copie> <oui|non|edits> <arrêt> <tâche> -- <programme> …".into());
+        return Err("usage : kiln-atelier <projet> <copie> <oui|non|edits|reseau> <arrêt> <tâche> -- <programme> …".into());
     };
     let consent = consent.clone();
     let stop: u64 = stop.parse().map_err(|_| "arrêt : un nombre de secondes")?;
@@ -36,6 +36,11 @@ fn start() -> Result<(), String> {
             .filter_map(|name| Some((name.to_owned(), std::env::var(name).ok()?)))
             .collect(),
         read: std::env::split_paths(&std::env::var_os("KILN_ATELIER_LIRE").unwrap_or_default())
+            .collect(),
+        hosts: std::env::var("KILN_ATELIER_HOTES")
+            .unwrap_or_default()
+            .split(',')
+            .map(str::to_owned)
             .collect(),
     };
     let begun = std::time::Instant::now();
@@ -54,12 +59,15 @@ fn start() -> Result<(), String> {
                 let allowed = match consent.as_str() {
                     "oui" => true,
                     "edits" => request.kind == "edit",
+                    // Une adresse que l'agent veut joindre, et rien d'autre.
+                    "reseau" => request.network,
                     _ => false,
                 };
                 Box::pin(std::future::ready(allowed))
             },
             |event| match event {
                 Event::Session(_) => {}
+                Event::Refused(host) => println!("\n[réseau] adresse refusée : {host}"),
                 Event::Text(text) => {
                     print!("{text}");
                     std::io::stdout().flush().ok();
@@ -68,7 +76,11 @@ fn start() -> Result<(), String> {
                 Event::Asked { request, allowed } => println!(
                     "\n[accord] {} ({}) : {}",
                     request.title,
-                    request.kind,
+                    if request.network {
+                        "réseau"
+                    } else {
+                        &request.kind
+                    },
                     if allowed { "oui" } else { "non" }
                 ),
             },

@@ -51,6 +51,7 @@ fn trial() -> Trial {
         home: make("maison"),
         temp: make("temp"),
         read: Vec::new(),
+        door: None,
     };
     Trial {
         _dir: dir,
@@ -378,7 +379,7 @@ fn the_tests_of_the_project_run_enclosed() {
             ),
         ],
     );
-    let mut checking = controles::start(copy);
+    let mut checking = controles::start(copy, Vec::new());
     let checks = futures::executor::block_on(async {
         loop {
             if let Signal::Done(checks) = checking.signals.next().await.unwrap() {

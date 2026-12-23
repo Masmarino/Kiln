@@ -335,8 +335,18 @@ panneau.
 - **Sous Linux** : essayé avec le vrai Claude Code sur Ubuntu 26.04 dans WSL, face à un faux serveur ; pas encore avec un vrai
   compte, ni sur une autre distribution. Celles qui interdisent les espaces de noms aux programmes ordinaires (AppArmor)
   bloquent `bubblewrap`, et Kiln le dit.
-- **Ce qui reste ouvert** : le réseau. L'agent joint Internet et, sauf sous Windows, les serveurs de votre poste, dont une base
-  sur `localhost`.
+- **Réseau** : l'agent, ses commandes et les tests ne joignent que les dépôts de paquets (npm, Yarn, crates.io, PyPI, Go, Maven,
+  Gradle, NuGet), en HTTPS, et l'agent seul son fournisseur. Pour une autre adresse, comme GitHub, le programme attend votre
+  réponse : *Autoriser pour cette tâche* (ses suites et ses contrôles compris), *Pour tout le projet* ou *Refuser*. Les adresses
+  du projet se retirent sous le formulaire d'une nouvelle tâche.
+  - Un programme pressé peut renoncer avant votre réponse ; elle vaudra pour son prochain essai. Au-delà de 20 adresses
+    inconnues, Kiln refuse les suivantes sans demander.
+  - Refusés sans demander : les serveurs de votre poste, votre réseau local (un dépôt de paquets
+    interne à l'entreprise compris), les adresses IP, le HTTP en clair et Git en SSH. Les serveurs que l'agent ouvre lui-même
+    marchent.
+  - Une adresse permise peut recevoir du code : Kiln voit à qui l'agent parle, pas ce qu'il envoie.
+  - Sur Mac, un serveur que vous démarrez **après** l'agent lui répond, sauf aux ports habituels des bases de données (5432,
+    3306, 27017…). Démarrez les vôtres avant la tâche.
 - Le projet doit être approuvé, et l'envoi de son code à Anthropic accepté, une fois par projet.
 - Fermer Kiln, ou changer de projet, arrête les tâches en cours. On les retrouve, arrêtées, au lancement suivant.
 - **Contrôles** : une tâche finie est contrôlée avant d'être relue, et on peut les arrêter ou les relancer.
