@@ -263,13 +263,19 @@ fn messages_and_exit_codes_pass_through() {
     assert_eq!(out.status.code(), Some(7));
 }
 
-/// Vrai si le fichier que l'enclos réécrit sans cesse ne change plus.
+/// Ce que l'enclos a écrit dans le fichier qu'il allonge sans cesse. Il ne le réécrit pas : arrêté en pleine écriture, il
+/// laisserait un fichier vide.
+fn length(beat: &Path) -> u64 {
+    beat.metadata().map_or(0, |m| m.len())
+}
+
+/// Vrai si ce fichier ne grandit plus.
 fn stopped(beat: &Path) -> bool {
     let limit = Instant::now() + Duration::from_secs(10);
     while Instant::now() < limit {
-        let before = fs::read_to_string(beat).unwrap_or_default();
+        let before = length(beat);
         std::thread::sleep(Duration::from_millis(1500));
-        if !before.is_empty() && fs::read_to_string(beat).unwrap_or_default() == before {
+        if before > 0 && length(beat) == before {
             return true;
         }
     }
@@ -278,11 +284,11 @@ fn stopped(beat: &Path) -> bool {
 
 #[test]
 fn nothing_survives_the_relay_or_kiln() {
-    let beating = "$n=0; while($true){ $n++; [IO.File]::WriteAllText(\"$pwd\\pouls\", \"$n\"); Start-Sleep -Milliseconds 200 }";
+    let beating = "while($true){ [IO.File]::AppendAllText(\"$pwd\\pouls\", '.'); Start-Sleep -Milliseconds 200 }";
     let wait = |beat: &Path| {
         // Large : sur un PC chargé, PowerShell met longtemps à démarrer.
         let limit = Instant::now() + Duration::from_secs(60);
-        while !beat.exists() {
+        while length(beat) == 0 {
             assert!(Instant::now() < limit, "l'agent n'a pas démarré");
             std::thread::sleep(Duration::from_millis(100));
         }
