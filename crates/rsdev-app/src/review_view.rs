@@ -13,14 +13,20 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rsdev_core::atelier::{
     Workcopy,
-    relecture::{Change, Kind, Mark, Taken, Undo, Written},
+    relecture::{
+        Change, Kind, Mark, Taken, Undo, Written,
+        demande::{Job, Pull},
+    },
     taches::{Record, Remark},
 };
+use rsdev_core::github::issue::Source;
 
 use crate::{
     appearance::{MONO, file_badge, icon},
     widgets::{empty_state, lit},
 };
+
+mod demande;
 
 const ROW: f32 = 24.;
 
@@ -45,6 +51,8 @@ pub enum ReviewEvent {
     Remarks(Vec<Remark>),
     /// Renvoyer l'agent au travail avec elles.
     Send,
+    /// Envoyer dans une pull request.
+    Publish(Box<Job>),
     Failed(String),
     Close,
 }
@@ -81,6 +89,13 @@ pub struct ReviewView {
     /// La remarque en cours d'écriture : son bloc, et son champ.
     draft: Option<(Remark, Entity<TextareaState>)>,
     scroll: UniformListScrollHandle,
+    /// La pull request déjà faite, et celle qu'on prépare.
+    pull: Option<Pull>,
+    proposal: Option<demande::Proposal>,
+    /// L'issue d'où vient la tâche : la pull request la citera.
+    issue: Option<Source>,
+    /// Le résumé de l'agent, proposé comme texte.
+    conclusion: String,
 }
 
 impl EventEmitter<ReviewEvent> for ReviewView {}
@@ -108,6 +123,10 @@ impl ReviewView {
             remarks: record.remarks.clone(),
             draft: None,
             scroll: UniformListScrollHandle::new(),
+            pull: record.pull.clone(),
+            proposal: None,
+            issue: record.issue.clone(),
+            conclusion: record.conclusion().to_owned(),
         };
         view.reload(cx);
         view
@@ -144,6 +163,7 @@ impl ReviewView {
             .unwrap_or(self.selected.min(changes.len().saturating_sub(1)));
         (self.clashes).retain(|c| changes.iter().any(|change| change.path == c.path));
         self.changes = Some(changes);
+        self.leave_out();
         self.select(ix);
     }
 
@@ -441,6 +461,7 @@ impl ReviewView {
             (_, 1) => format!("1 fichier à relire, +{added} −{removed}"),
             (_, n) => format!("{n} fichiers à relire, +{added} −{removed}"),
         };
+        let proposing = self.proposal.is_some();
         let idle = self.working || self.everything().parts.is_empty();
         h_flex()
             .flex_shrink_0()
@@ -474,7 +495,8 @@ impl ReviewView {
                             })),
                     ),
             )
-            .when(!self.undos.is_empty(), |d| {
+            .children(self.render_pull_buttons(cx))
+            .when(!self.undos.is_empty() && !proposing, |d| {
                 d.child(
                     Button::new("review-undo")
                         .label("Annuler le dernier geste")
@@ -484,7 +506,7 @@ impl ReviewView {
                         .on_click(cx.listener(|this, _, _, cx| this.undo(cx))),
                 )
             })
-            .when(!changes.is_empty(), |d| {
+            .when(!changes.is_empty() && !proposing, |d| {
                 d.child(
                     Button::new("review-refuse-all")
                         .label("Tout refuser")
@@ -612,6 +634,9 @@ impl ReviewView {
             Row::Line(block, line) => (block, Some(line)),
         };
         let Some(line) = line.and_then(|l| change.blocks[block].lines.get(l)) else {
+            if self.proposal.is_some() {
+                return self.render_choice(change, block, cx);
+            }
             // Les boutons sont à gauche : une ligne très longue ne les pousse pas hors de vue.
             return h_flex()
                 .h(px(ROW))
@@ -770,7 +795,8 @@ impl ReviewView {
                             .text_sm()
                             .child(change.path.clone()),
                     )
-                    .when(supported, |d| {
+                    .children(self.render_file_choice(change, cx))
+                    .when(supported && self.proposal.is_none(), |d| {
                         d.child(
                             Button::new("review-refuse-file")
                                 .label("Refuser le fichier")
@@ -827,13 +853,25 @@ impl Render for ReviewView {
                 .items_start()
                 .child(self.render_files(cx))
                 .child(self.render_change(&change, cx))
+                .children(self.render_proposal(cx))
+                .into_any_element(),
+            (None, Some(_)) if self.proposal.is_some() => h_flex()
+                .flex_1()
+                .min_h_0()
+                .items_start()
+                .justify_center()
+                .children(self.render_proposal(cx))
                 .into_any_element(),
             // Des remarques restent à envoyer, même quand tous les blocs sont tranchés.
             (None, Some(_)) if !self.remarks.is_empty() => self.render_files(cx).into_any_element(),
             (None, Some(_)) => empty_state(
                 "check",
                 "Tout est relu",
-                "Ce que vous avez repris est dans vos fichiers, sans commit.",
+                if self.pull.is_some() {
+                    "Ce que vous avez envoyé est dans la pull request. Ce que vous avez repris est dans vos fichiers, sans commit."
+                } else {
+                    "Ce que vous avez repris est dans vos fichiers, sans commit."
+                },
                 cx,
             )
             .into_any_element(),
@@ -853,7 +891,7 @@ mod tests {
     use gpui_kit::{Entity, TestAppContext, VisualTestContext};
     use std::{cell::RefCell, fs, path::Path, rc::Rc};
 
-    fn git(dir: &Path, args: &[&str]) {
+    pub(super) fn git(dir: &Path, args: &[&str]) {
         let out = std::process::Command::new("git")
             .args(["-c", "user.name=t", "-c", "user.email=t@t"])
             .args(args)

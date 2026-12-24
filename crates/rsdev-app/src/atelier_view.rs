@@ -15,6 +15,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use rsdev_core::atelier::relecture::demande::{Job, Published, Pull};
 use rsdev_core::atelier::{
     Agent, Request, Workcopy,
     controles::{self, Added, Checks, Outcome, Run},
@@ -22,6 +23,7 @@ use rsdev_core::atelier::{
     outils::{self, Kind, Missing},
     taches::{self, Line, Record, Remark, Signal, State},
 };
+use rsdev_core::github::issue::Brief;
 
 use crate::{
     appearance::{MONO, file_badge, icon},
@@ -110,6 +112,8 @@ pub struct Atelier {
     /// La suppression demandée une première fois.
     confirming: Option<String>,
     prompt: Entity<TextareaState>,
+    /// L'issue dont la demande est tirée.
+    brief: Option<Brief>,
     /// La suite à demander à l'agent de la tâche montrée.
     next: Entity<TextareaState>,
     token: Entity<InputState>,
@@ -264,9 +268,106 @@ impl Atelier {
             selected: None,
             confirming: None,
             prompt,
+            brief: None,
             next,
             token,
         }
+    }
+
+    /// Le champ de la demande : plus haut pour une issue, qu'il faut pouvoir relire.
+    fn prompt_field(
+        rows: usize,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<TextareaState> {
+        cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .rows(rows)
+                .placeholder("Le test de la moyenne échoue : trouve pourquoi et corrige")
+                .default_value(text)
+        })
+    }
+
+    /// Prépare une tâche à partir d'une issue. Rien ne part avant « Confier la tâche ».
+    pub fn hand(&mut self, brief: Brief, window: &mut Window, cx: &mut Context<Self>) {
+        // Ce qu'on avait commencé à écrire reste, après l'issue ; l'issue précédente, elle, est remplacée.
+        let mine = self.prompt.read(cx).value().trim().to_owned();
+        let mut text = brief.prompt.clone();
+        if self.brief.is_none() && !mine.is_empty() {
+            text.push_str(&format!("\n\n{mine}"));
+        }
+        self.prompt = Self::prompt_field(8, text, window, cx);
+        self.brief = Some(brief);
+        self.selected = None;
+        self.error = None;
+        cx.notify();
+    }
+
+    /// La tâche que décrit le formulaire.
+    fn record(&self, root: &std::path::Path, prompt: &str) -> Record {
+        let mut record = Record::new(root, prompt);
+        record.agent = self.kind;
+        record.issue = self.brief.as_ref().map(|brief| brief.source.clone());
+        record
+    }
+
+    fn drop_brief(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.brief = None;
+        self.prompt = Self::prompt_field(5, String::new(), window, cx);
+        cx.notify();
+    }
+
+    /// D'où vient la demande, et ce qu'il faut savoir avant de l'envoyer.
+    fn render_brief(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let brief = self.brief.as_ref()?;
+        let mut notes = Vec::new();
+        if !brief.member {
+            notes.push(format!(
+                "{} n'est pas membre du dépôt : relisez tout, ce texte part à l'agent.",
+                brief.author
+            ));
+        }
+        if brief.hidden {
+            notes.push("Kiln a retiré du texte que GitHub n'affiche pas.".to_owned());
+        }
+        if brief.cut {
+            notes.push("Le texte était trop long : la fin est coupée.".to_owned());
+        }
+        match brief.others {
+            0 => {}
+            1 => notes.push("Un commentaire d'une personne extérieure n'est pas repris.".into()),
+            n => notes.push(format!(
+                "{n} commentaires de personnes extérieures ne sont pas repris."
+            )),
+        }
+        Some(
+            v_flex()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(icon("circle-alert").small().text_color(cx.theme().success))
+                        .child(div().text_sm().child(format!(
+                            "Issue #{} de {}, écrite par {}",
+                            brief.source.number, brief.source.repository, brief.author
+                        )))
+                        .child(
+                            Button::new("atelier-drop-issue")
+                                .icon(icon("x"))
+                                .xsmall()
+                                .ghost()
+                                .tooltip("Abandonner cette issue")
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.drop_brief(window, cx)),
+                                ),
+                        ),
+                )
+                .children((!notes.is_empty()).then(|| {
+                    Self::note(notes.join(" "), cx)
+                        .when(!brief.member, |d| d.text_color(cx.theme().warning))
+                })),
+        )
     }
 
     fn fields(
@@ -278,11 +379,7 @@ impl Atelier {
         Entity<InputState>,
     ) {
         (
-            cx.new(|cx| {
-                TextareaState::new(window, cx)
-                    .rows(5)
-                    .placeholder("Le test de la moyenne échoue : trouve pourquoi et corrige")
-            }),
+            Self::prompt_field(5, String::new(), window, cx),
             cx.new(|cx| {
                 TextareaState::new(window, cx)
                     .rows(2)
@@ -299,6 +396,7 @@ impl Atelier {
     /// Reprend sa place dans un onglet, peut-être d'une autre fenêtre : ses champs tiennent à la leur.
     pub fn adopt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         (self.prompt, self.next, self.token) = Self::fields(window, cx);
+        self.brief = None;
         cx.notify();
     }
 
@@ -368,6 +466,7 @@ impl Atelier {
         self.changes.clear();
         self.records.clear();
         self.selected = None;
+        self.brief = None;
         self.consents.clear();
         self.hosts.clear();
         self.root = Some(root);
@@ -534,8 +633,7 @@ impl Atelier {
         ) else {
             return;
         };
-        let mut record = Record::new(&root, &prompt);
-        record.agent = kind;
+        let record = self.record(&root, &prompt);
         if let Err(error) = record.save(&store) {
             self.error = Some(format!("Tâche non créée : {error}").into());
             return cx.notify();
@@ -544,9 +642,7 @@ impl Atelier {
         self.error = None;
         self.launch(&record, &store, agent, None, cx);
         self.records.insert(0, record);
-        self.prompt
-            .update(cx, |field, cx| field.set_value("", window, cx));
-        cx.notify();
+        self.drop_brief(window, cx);
     }
 
     /// Renvoie l'agent au travail dans la même copie. `shown` est ce que le journal en garde.
@@ -599,6 +695,76 @@ impl Atelier {
             self.error = Some(format!("Remarques non enregistrées : {error}").into());
         }
         cx.notify();
+    }
+
+    /// Envoie des changements dans une pull request, et la garde avec la tâche même si la relecture est refermée.
+    pub fn publish(
+        &mut self,
+        id: &str,
+        job: Job,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Published, String>> {
+        let id = id.to_owned();
+        let done = cx.background_spawn(async move { job.publish() });
+        cx.spawn(async move |this, cx| {
+            let done = done.await;
+            if let Ok(Published::Done(pull) | Published::Half(pull, _)) = &done {
+                this.update(cx, |this, cx| this.keep_pull(&id, pull.clone(), cx))
+                    .ok();
+            }
+            done
+        })
+    }
+
+    fn keep_pull(&mut self, id: &str, pull: Pull, cx: &mut Context<Self>) {
+        let Some(record) = self.records.iter_mut().find(|r| r.id == id) else {
+            return;
+        };
+        record.pull = Some(pull);
+        if let Some(store) = &self.store
+            && let Err(error) = record.save(store)
+        {
+            self.error = Some(format!("Pull request non enregistrée : {error}").into());
+        }
+        self.recount(id, cx);
+        cx.notify();
+    }
+
+    /// La pull request de la tâche : l'ouvrir, ou finir de la créer.
+    fn render_pull(&self, record: &Record, cx: &mut Context<Self>) -> Option<Div> {
+        let pull = record.pull.as_ref()?;
+        let (id, url) = (record.id.clone(), pull.url.clone());
+        let made = url.is_some();
+        Some(
+            h_flex()
+                .gap_3()
+                .child(
+                    Button::new("atelier-pull")
+                        .label(if made {
+                            "Ouvrir la pull request"
+                        } else {
+                            "Finir la pull request"
+                        })
+                        .small()
+                        .outline()
+                        .disabled(!made && (record.state == State::Running || self.held(&id)))
+                        .on_click(cx.listener(move |this, _, _, cx| match &url {
+                            Some(url) => cx.open_url(url),
+                            None => this.soon(&id, Then::Review, cx),
+                        })),
+                )
+                .child(Self::note(
+                    if made {
+                        format!("Branche {}", pull.branch)
+                    } else {
+                        format!(
+                            "La branche {} est envoyée, mais la pull request reste à créer.",
+                            pull.branch
+                        )
+                    },
+                    cx,
+                )),
+        )
     }
 
     /// Envoie les remarques gardées. Faux si l'agent n'a pas pu repartir : elles restent.
@@ -1154,7 +1320,10 @@ impl Atelier {
                         cx.listener(move |this, _, window, cx| this.choose(other, window, cx)),
                     )
             }));
-        let form = v_flex().gap_3().max_w(px(620.)).child(choice);
+        let brief = self.render_brief(cx);
+        let form = (v_flex().gap_3().max_w(px(620.)))
+            .child(choice)
+            .children(brief);
         match self.agents.get(&kind) {
             None => {
                 let name = kind.name();
@@ -1710,6 +1879,7 @@ impl Atelier {
         let checks = (!running && self.changes.get(&id).is_some_and(|c| !c.is_empty()))
             .then(|| self.render_checks(record, cx))
             .flatten();
+        let pull = self.render_pull(record, cx);
         let journal = record.turns().flatten().map(|line| match line {
             Line::Said(text) => div().text_sm().child(text.trim().to_owned()),
             Line::Sent(text) => v_flex()
@@ -1810,6 +1980,7 @@ impl Atelier {
             .children(request)
             .children(failure)
             .children(checks)
+            .children(pull)
             .children(changes)
             .children(kept)
             .child(v_flex().gap_2().children(journal))
@@ -1868,6 +2039,8 @@ impl Render for Atelier {
 
 #[cfg(test)]
 mod tests {
+    use super::Brief;
+    use rsdev_core::github::issue::Source;
     // Pas de `super::*` : il ramènerait la macro `test` de GPUI, que `#[test]` appellerait en boucle.
     use super::{
         Agent, Atelier, AtelierEvent, Blame, Checking, Checks, Kind, Line, Outcome, Reply, Request,
@@ -1948,6 +2121,44 @@ mod tests {
             this.error = None;
             assert!(!this.follow(&id, " ", " ", cx));
             assert!(this.error.is_none());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn an_issue_fills_the_form_and_stays_with_its_task(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(Atelier::new);
+        let brief = |number: u32| Brief {
+            source: Source {
+                repository: "a/b".into(),
+                number,
+                title: "Total faux".into(),
+            },
+            author: "lea".into(),
+            member: false,
+            prompt: format!("Traite l'issue #{number}"),
+            hidden: true,
+            cut: false,
+            others: 2,
+        };
+        view.update_in(cx, |view, window, cx| {
+            let text =
+                |view: &Atelier, cx: &gpui_kit::App| view.prompt.read(cx).value().to_string();
+            view.prompt
+                .update(cx, |field, cx| field.set_value("Avec un test", window, cx));
+            view.hand(brief(1), window, cx);
+            assert_eq!(text(view, cx), "Traite l'issue #1\n\nAvec un test");
+            view.hand(brief(2), window, cx);
+            assert_eq!(text(view, cx), "Traite l'issue #2", "une issue à la fois");
+            let record = view.record(std::path::Path::new("/x"), "Traite");
+            assert_eq!(record.issue.unwrap().number, 2);
+            view.drop_brief(window, cx);
+            assert_eq!(text(view, cx), "");
+            let record = view.record(std::path::Path::new("/x"), "Autre chose");
+            assert!(
+                record.issue.is_none(),
+                "la tâche suivante ne cite plus l'issue"
+            );
         });
     }
 

@@ -11,7 +11,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use rsdev_core::github::{self, Issue, Merge, Pull, Review};
+use rsdev_core::github::{self, Issue, Merge, Pull, Review, issue::Brief};
 
 use crate::{
     appearance::icon,
@@ -21,6 +21,8 @@ use crate::{
 pub enum GithubEvent {
     /// La branche ou l'historique a changé (bascule, fusion) : le projet doit se relire.
     Changed(String),
+    /// Une issue à confier à l'agent.
+    Hand(Box<Brief>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -130,6 +132,33 @@ impl Github {
                         }
                         this.refresh(Some(again), cx);
                     }
+                    Err(error) => this.notice = Some(error.into()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Lit une issue pour la confier à l'agent : rien ne lui part encore.
+    fn hand(&mut self, number: u32, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone().filter(|_| !self.busy) else {
+            return;
+        };
+        self.busy = true;
+        self.notice = None;
+        let asked = root.clone();
+        let read = cx.background_spawn(async move { github::issue::brief(&root, number) });
+        cx.spawn(async move |this, cx| {
+            let read = read.await;
+            this.update(cx, |this, cx| {
+                this.busy = false;
+                match read {
+                    // Un autre projet a pu prendre la place.
+                    Ok(_) if this.root.as_ref() != Some(&asked) => {}
+                    Ok(brief) => cx.emit(GithubEvent::Hand(Box::new(brief))),
                     Err(error) => this.notice = Some(error.into()),
                 }
                 cx.notify();
@@ -327,7 +356,7 @@ impl Github {
         issue: &Issue,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let url = issue.url.clone();
+        let (url, number) = (issue.url.clone(), issue.number);
         h_flex()
             .id(("issue", ix))
             .px_3()
@@ -379,6 +408,16 @@ impl Github {
                                 github::day(&issue.updated)
                             )),
                     ),
+            )
+            .child(
+                Button::new(("hand-issue", ix))
+                    .icon(icon("anvil"))
+                    .label("Confier à l'agent")
+                    .tooltip("Préparer une tâche de l'atelier : vous relisez avant de l'envoyer")
+                    .outline()
+                    .xsmall()
+                    .disabled(self.busy)
+                    .on_click(cx.listener(move |this, _, _, cx| this.hand(number, cx))),
             )
             .child(
                 Button::new(("open-issue", ix))

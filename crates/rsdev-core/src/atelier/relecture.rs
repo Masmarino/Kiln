@@ -19,6 +19,8 @@ use std::{
 
 use super::{AUTHOR, Workcopy};
 
+pub mod demande;
+
 /// Deux changements séparés par si peu de lignes vides ou d'accolades se lisent ensemble.
 const NEAR: usize = 2;
 const CONTEXT: usize = 3;
@@ -381,6 +383,23 @@ fn restore(root: &Path, files: &[Written]) {
     }
 }
 
+/// La réponse de `git cat-file --batch`.
+fn parse_blobs(out: &[u8]) -> Result<HashMap<String, Vec<u8>>, String> {
+    let mut found = HashMap::new();
+    let mut rest = out;
+    while let Some(end) = rest.iter().position(|b| *b == b'\n') {
+        let head = String::from_utf8_lossy(&rest[..end]).into_owned();
+        let mut parts = head.split(' ');
+        let id = parts.next().unwrap_or_default().to_owned();
+        let size: usize = (parts.nth(1).and_then(|s| s.parse().ok()))
+            .ok_or("contenu introuvable dans le suivi")?;
+        let data = rest.get(end + 1..end + 1 + size).ok_or("contenu coupé")?;
+        found.insert(id, data.to_vec());
+        rest = rest.get(end + 2 + size..).unwrap_or_default();
+    }
+    Ok(found)
+}
+
 enum Merged {
     Clean(Option<Content>),
     Clash { marked: Option<Content> },
@@ -576,27 +595,15 @@ impl Workcopy {
 
     /// Des contenus du suivi, en un seul appel.
     fn blobs(&self, ids: &[&str]) -> Result<HashMap<String, Vec<u8>>, String> {
-        let mut found = HashMap::new();
         if ids.is_empty() {
-            return Ok(found);
+            return Ok(HashMap::new());
         }
         let out = self.track_with(
             &["cat-file", "--batch"],
             Some((ids.join("\n") + "\n").into_bytes()),
             None,
         )?;
-        let mut rest = &out[..];
-        while let Some(end) = rest.iter().position(|b| *b == b'\n') {
-            let head = String::from_utf8_lossy(&rest[..end]).into_owned();
-            let mut parts = head.split(' ');
-            let id = parts.next().unwrap_or_default().to_owned();
-            let size: usize = (parts.nth(1).and_then(|s| s.parse().ok()))
-                .ok_or("contenu introuvable dans le suivi")?;
-            let data = rest.get(end + 1..end + 1 + size).ok_or("contenu coupé")?;
-            found.insert(id, data.to_vec());
-            rest = rest.get(end + 2 + size..).unwrap_or_default();
-        }
-        Ok(found)
+        parse_blobs(&out)
     }
 
     fn head(&self) -> Result<String, String> {

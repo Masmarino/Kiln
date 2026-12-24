@@ -7,6 +7,8 @@ use std::{path::Path, process::Stdio};
 
 use serde_json::Value;
 
+pub mod issue;
+
 /// Où en sont les vérifications (CI) d'une pull request.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Checks {
@@ -231,6 +233,74 @@ pub fn create_pull(dir: &Path, title: &str, draft: bool) -> Result<String, Strin
     run(dir, &args).map(|out| out.lines().last().unwrap_or_default().trim().to_owned())
 }
 
+/// Où une pull request du projet arriverait.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    /// `propriétaire/nom`.
+    pub repository: String,
+    pub public: bool,
+    /// La branche par défaut.
+    pub branch: String,
+    /// Le dépôt d'origine, quand celui-ci en est une copie (« fork »).
+    pub parent: Option<String>,
+}
+
+fn parse_place(json: &str) -> Option<Place> {
+    let item: Value = serde_json::from_str(json).ok()?;
+    let parent = &item["parent"];
+    Some(Place {
+        repository: item["nameWithOwner"].as_str()?.to_owned(),
+        public: item["visibility"].as_str()? == "PUBLIC",
+        branch: item["defaultBranchRef"]["name"]
+            .as_str()
+            .filter(|name| !name.is_empty())?
+            .to_owned(),
+        parent: parent["name"].as_str().map(|name| {
+            let owner = parent["owner"]["login"].as_str().unwrap_or("?");
+            format!("{owner}/{name}")
+        }),
+    })
+}
+
+/// Ce que GitHub sait du dépôt à cette adresse.
+pub fn place(dir: &Path, url: &str) -> Result<Place, String> {
+    let fields = "nameWithOwner,visibility,defaultBranchRef,parent";
+    let out = run(dir, &["repo", "view", "--json", fields, "--", url])?;
+    parse_place(&out).ok_or_else(|| "ce dépôt GitHub n'a pas encore de branche".into())
+}
+
+/// La pull request est encore ouverte.
+pub fn is_open(dir: &Path, url: &str) -> Result<bool, String> {
+    let out = run(dir, &["pr", "view", "--json", "state", "--", url])?;
+    let item: Value = serde_json::from_str(&out).map_err(|e| e.to_string())?;
+    Ok(item["state"] == "OPEN")
+}
+
+/// Ouvre une pull request pour une branche déjà envoyée, quelle que soit la branche en cours. Renvoie son adresse.
+pub fn propose(
+    dir: &Path,
+    pull: &crate::atelier::relecture::demande::Pull,
+) -> Result<String, String> {
+    let mut args = vec!["pr", "create", "--repo", &pull.repository];
+    args.extend(["--base", &pull.base, "--head", &pull.branch]);
+    // Collés par « = » : un texte qui commence par un tiret reste un texte.
+    let (title, body) = (
+        format!("--title={}", pull.title.trim()),
+        format!("--body={}", pull.body.trim()),
+    );
+    args.extend([title.as_str(), body.as_str()]);
+    if pull.draft {
+        args.push("--draft");
+    }
+    let out = run(dir, &args)?;
+    let url = out.lines().last().unwrap_or_default().trim();
+    if url.starts_with("https://") {
+        Ok(url.to_owned())
+    } else {
+        Err("GitHub n'a pas donné l'adresse de la pull request".into())
+    }
+}
+
 /// Fusionne une pull request et supprime sa branche distante.
 pub fn merge(dir: &Path, number: u32, how: Merge) -> Result<(), String> {
     let flag = match how {
@@ -305,6 +375,26 @@ mod tests {
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].labels, ["bug", "ui"]);
         assert_eq!(day(&issues[0].updated), "2026-01-02");
+    }
+
+    #[test]
+    fn a_repository_says_where_a_pull_request_goes() {
+        let place = parse_place(
+            r#"{"nameWithOwner": "a/b", "visibility": "PUBLIC", "defaultBranchRef": {"name": "main"}, "parent": null}"#,
+        )
+        .unwrap();
+        assert!(place.public && place.parent.is_none());
+        assert_eq!(
+            (place.repository.as_str(), place.branch.as_str()),
+            ("a/b", "main")
+        );
+        let fork = parse_place(
+            r#"{"nameWithOwner": "a/b", "visibility": "PRIVATE", "defaultBranchRef": {"name": "x"},
+                "parent": {"id": "1", "name": "b", "owner": {"id": "2", "login": "c"}}}"#,
+        )
+        .unwrap();
+        assert_eq!((fork.public, fork.parent.as_deref()), (false, Some("c/b")));
+        assert!(parse_place(r#"{"nameWithOwner": "a/b", "visibility": "PUBLIC", "defaultBranchRef": {"name": ""}}"#).is_none());
     }
 
     #[test]

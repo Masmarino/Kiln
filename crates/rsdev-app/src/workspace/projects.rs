@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::background;
+use rsdev_core::atelier::relecture::demande::Published;
 
 /// Un projet ouvert, tel que son onglet le montre.
 #[derive(Clone)]
@@ -395,6 +396,32 @@ impl Workspace {
                     } else {
                         this.report("L'agent ne peut pas repartir : ouvrez l'Atelier pour voir ce qui manque", cx);
                     }
+                }
+                ReviewEvent::Publish(job) => {
+                    // L'atelier s'en charge : la relecture peut se fermer avant la fin.
+                    let done = (this.atelier)
+                        .update(cx, |atelier, cx| atelier.publish(&id, (**job).clone(), cx));
+                    let view = view.downgrade();
+                    cx.spawn_in(window, async move |this, cx| {
+                        let done = done.await;
+                        let error = match &done {
+                            Ok(Published::Done(_)) => None,
+                            Ok(Published::Half(_, error)) | Err(error) => Some(error.clone()),
+                            Ok(Published::Clash(_)) => {
+                                Some("rien n'est parti, GitHub a changé au même endroit".into())
+                            }
+                        };
+                        let told = view.update_in(cx, |view, window, cx| {
+                            view.published(done, window, cx)
+                        });
+                        if told.is_err() && let Some(error) = error {
+                            this.update(cx, |this, cx| {
+                                this.report(format!("Pull request : {error}"), cx)
+                            })
+                            .ok();
+                        }
+                    })
+                    .detach();
                 }
                 ReviewEvent::Failed(error) => {
                     let line = error.lines().next().unwrap_or_default();
