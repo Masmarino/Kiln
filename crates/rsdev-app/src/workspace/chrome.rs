@@ -524,6 +524,7 @@ impl Workspace {
         state.no_update_check = self.state.no_update_check;
         state.trusted_projects = self.state.trusted_projects.clone();
         state.atelier_projects = self.state.atelier_projects.clone();
+        state.atelier_openai_projects = self.state.atelier_openai_projects.clone();
         state.assistant = self.state.assistant.clone();
         if let Some(root) = &self.root {
             // Celles de ce projet seulement : un autre onglet a pu changer les siennes.
@@ -531,6 +532,9 @@ impl Workspace {
                 Some(hosts) => state.atelier_hosts.insert(root.clone(), hosts.clone()),
                 None => state.atelier_hosts.remove(root),
             };
+            if let Some(kind) = self.state.atelier_agents.get(root) {
+                state.atelier_agents.insert(root.clone(), *kind);
+            }
             state.sessions.insert(
                 root.clone(),
                 Session {

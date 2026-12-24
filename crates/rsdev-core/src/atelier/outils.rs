@@ -1,19 +1,97 @@
-//! De quoi l'atelier a besoin pour lancer Claude Code : Node, Claude Code, l'adaptateur ACP et un jeton.
+//! De quoi l'atelier a besoin pour lancer un agent : Node, l'agent, son adaptateur ACP et un jeton. Ce qui est propre à
+//! chacun est dans [`claude`] et [`codex`].
 
 use std::{
-    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
 
-use super::{Agent, enclos};
+use serde::{Deserialize, Serialize};
 
-/// L'adaptateur entre Claude Code et le protocole, à une version fixe. Sans ses paquets facultatifs : ils portent un second
-/// Claude Code de 318 Mo, inutile puisqu'on emploie celui de la machine.
-const ADAPTER: &str = "@agentclientprotocol/claude-agent-acp";
-const ADAPTER_VERSION: &str = "0.118.1";
+use super::{Agent, claude, codex, enclos};
+
 const NODE: [u32; 3] = [22, 0, 0];
-const CLAUDE: [u32; 3] = [2, 1, 327];
+
+/// L'agent qui travaille. Une tâche d'avant ce choix est de Claude Code.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub enum Kind {
+    #[default]
+    Claude,
+    Codex,
+}
+
+impl Kind {
+    pub const ALL: [Self; 2] = [Self::Claude, Self::Codex];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            Self::Codex => "Codex",
+        }
+    }
+
+    /// À qui part le code du projet.
+    pub fn provider(self) -> &'static str {
+        match self {
+            Self::Claude => "Anthropic",
+            Self::Codex => "OpenAI",
+        }
+    }
+
+    fn package(self) -> &'static Package {
+        match self {
+            Self::Claude => &claude::PACKAGE,
+            Self::Codex => &codex::PACKAGE,
+        }
+    }
+}
+
+/// L'adaptateur entre un agent et le protocole, à une version fixe.
+pub(super) struct Package {
+    /// Son dossier, dans celui de l'atelier.
+    pub folder: &'static str,
+    pub adapter: &'static str,
+    pub version: &'static str,
+    /// L'agent lui-même et sa version, s'il s'installe avec. Son vrai programme est un paquet facultatif, un par système.
+    pub program: Option<(&'static str, &'static str)>,
+}
+
+impl Package {
+    fn dir(&self) -> Result<PathBuf, String> {
+        Ok(crate::platform::private_data_dir("atelier")?.join(self.folder))
+    }
+
+    pub(super) fn entry(&self, dir: &Path) -> PathBuf {
+        dir.join("node_modules")
+            .join(self.adapter)
+            .join("dist/index.js")
+    }
+
+    fn installed(&self, dir: &Path) -> bool {
+        let modules = dir.join("node_modules");
+        let is = |name: &str, version: &str| {
+            fs::read(modules.join(name).join("package.json"))
+                .ok()
+                .and_then(|text| serde_json::from_slice::<serde_json::Value>(&text).ok())
+                .is_some_and(|m| m["version"] == version)
+        };
+        // npm réussit même quand un paquet facultatif n'a pas pu s'installer.
+        let complete = |name: &str| {
+            let (folder, name) = name.rsplit_once('/').unwrap_or(("", name));
+            let start = format!("{name}-");
+            fs::read_dir(modules.join(folder))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|e| e.file_name().to_string_lossy().starts_with(&start))
+        };
+        self.entry(dir).is_file()
+            && is(self.adapter, self.version)
+            && (self.program).is_none_or(|(name, version)| is(name, version) && complete(name))
+    }
+}
 
 /// Ce qui manque, dans l'ordre où le régler.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,39 +111,11 @@ pub fn store() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-fn adapter_dir() -> Result<PathBuf, String> {
-    Ok(crate::platform::private_data_dir("atelier")?.join("adaptateur"))
-}
-
-fn entry(dir: &Path) -> PathBuf {
-    dir.join("node_modules").join(ADAPTER).join("dist/index.js")
-}
-
-fn installed(dir: &Path) -> bool {
-    let manifest = dir.join("node_modules").join(ADAPTER).join("package.json");
-    entry(dir).is_file()
-        && fs::read(manifest)
-            .ok()
-            .and_then(|text| serde_json::from_slice::<serde_json::Value>(&text).ok())
-            .is_some_and(|m| m["version"] == ADAPTER_VERSION)
-}
-
 pub(super) fn on_path(name: &str) -> Option<PathBuf> {
     let names = crate::platform::file_names(name);
     std::env::split_paths(&std::env::var_os("PATH")?)
         .flat_map(|dir| names.iter().map(move |n| dir.join(n)).collect::<Vec<_>>())
         .find(|p| p.is_file())
-}
-
-/// Le vrai programme : sous Windows, npm pose un `claude.cmd`, que l'adaptateur ne sait pas lancer.
-fn native(found: PathBuf) -> PathBuf {
-    let real = found
-        .with_file_name("node_modules")
-        .join("@anthropic-ai/claude-code/bin/claude.exe");
-    match found.extension() {
-        Some(kind) if kind.eq_ignore_ascii_case("cmd") && real.is_file() => real,
-        _ => found,
-    }
 }
 
 /// Le premier numéro de version d'un texte (« v26.10.0 », « 2.1.353 (Claude Code) »).
@@ -82,7 +132,7 @@ fn version(text: &str) -> Option<[u32; 3]> {
     ])
 }
 
-fn ask_version(program: &Path) -> Option<[u32; 3]> {
+pub(super) fn ask_version(program: &Path) -> Option<[u32; 3]> {
     let out = crate::platform::command(program)
         .arg("--version")
         .output()
@@ -90,23 +140,31 @@ fn ask_version(program: &Path) -> Option<[u32; 3]> {
     version(&String::from_utf8_lossy(&out.stdout))
 }
 
-pub fn token_file() -> Option<PathBuf> {
-    crate::state::default_path().map(|p| p.with_file_name("atelier-claude.jeton"))
+pub fn token_file(kind: Kind) -> Option<PathBuf> {
+    let name = match kind {
+        Kind::Claude => claude::TOKEN_FILE,
+        Kind::Codex => codex::TOKEN_FILE,
+    };
+    crate::state::default_path().map(|p| p.with_file_name(name))
 }
 
-fn token() -> Option<String> {
-    let text = fs::read_to_string(token_file()?).ok()?;
+fn token(kind: Kind) -> Option<String> {
+    let text = fs::read_to_string(token_file(kind)?).ok()?;
     Some(text.trim().to_owned()).filter(|t| !t.is_empty())
 }
 
 /// Garde le jeton, lisible par son propriétaire seul.
-pub fn save_token(token: &str) -> Result<(), String> {
+pub fn save_token(kind: Kind, token: &str) -> Result<(), String> {
     use std::io::Write as _;
     let token = token.trim();
     if token.is_empty() || token.contains(char::is_whitespace) {
-        return Err("ce n'est pas un jeton : collez celui que `claude setup-token` affiche".into());
+        return Err("ce n'est pas un jeton : collez-le seul, en entier".into());
     }
-    let file = token_file().ok_or("dossier de réglages introuvable")?;
+    match kind {
+        Kind::Claude => claude::check_token(token)?,
+        Kind::Codex => codex::check_token(token)?,
+    }
+    let file = token_file(kind).ok_or("dossier de réglages introuvable")?;
     if let Some(dir) = file.parent() {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
@@ -121,28 +179,44 @@ pub fn save_token(token: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// Oublie le jeton : l'agent en demandera un autre.
+pub fn forget_token(kind: Kind) -> Result<(), String> {
+    let file = token_file(kind).ok_or("dossier de réglages introuvable")?;
+    match fs::remove_file(file) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
+        _ => Ok(()),
+    }
+}
+
 /// Installe l'adaptateur dans le dossier de Kiln. Long (réseau) : à lancer hors de l'interface.
-pub fn install_adapter() -> Result<(), String> {
-    let dir = adapter_dir()?;
+pub fn install_adapter(kind: Kind) -> Result<(), String> {
+    let package = kind.package();
+    let dir = package.dir()?;
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let npm = on_path("npm").ok_or("npm introuvable : installez Node")?;
-    let out = crate::platform::command(npm)
-        .args([
-            "install",
-            // Aucun script d'installation des paquets n'est exécuté.
-            "--ignore-scripts",
-            "--omit=optional",
-            "--no-fund",
-            "--no-audit",
-            "--save-exact",
-            "--prefix",
-        ])
+    let mut command = crate::platform::command(npm);
+    command.args([
+        "install",
+        // Aucun script d'installation des paquets n'est exécuté.
+        "--ignore-scripts",
+        "--no-fund",
+        "--no-audit",
+        "--save-exact",
+    ]);
+    if package.program.is_none() {
+        command.arg("--omit=optional");
+    }
+    let wanted = [(package.adapter, package.version)]
+        .into_iter()
+        .chain(package.program);
+    let out = command
+        .arg("--prefix")
         .arg(&dir)
-        .arg(format!("{ADAPTER}@{ADAPTER_VERSION}"))
+        .args(wanted.map(|(name, version)| format!("{name}@{version}")))
         .current_dir(&dir)
         .output()
         .map_err(|e| e.to_string())?;
-    if out.status.success() && installed(&dir) {
+    if out.status.success() && package.installed(&dir) {
         Ok(())
     } else {
         let said = String::from_utf8_lossy(&out.stderr);
@@ -151,65 +225,33 @@ pub fn install_adapter() -> Result<(), String> {
 }
 
 /// L'agent prêt à lancer, ou ce qui manque. Interroge les programmes : à lancer hors de l'interface.
-pub fn agent() -> Result<Agent, Vec<Missing>> {
+pub fn agent(kind: Kind) -> Result<Agent, Vec<Missing>> {
     if let Err(why) = enclos::available() {
         return Err(vec![Missing::Enclosure(why)]);
     }
-    let node = on_path("node").filter(|p| ask_version(p) >= Some(NODE));
-    // Le vrai fichier, derrière le lien de `~/.local/bin`, pour en ouvrir le dossier à l'agent.
-    let claude = on_path("claude")
-        // Son installeur pour Windows ne touche pas au `PATH`.
-        .or_else(|| crate::lsp::find_program("claude"))
-        .and_then(|p| crate::platform::canonical(&native(p)).ok());
-    let found = claude.as_deref().and_then(ask_version);
-    let dir = adapter_dir().ok().filter(|d| installed(d));
-    let token = token();
-    let mut missing = Vec::new();
-    if node.is_none() {
-        missing.push(Missing::Node);
-    }
-    if found < Some(CLAUDE) {
-        missing.push(Missing::Claude(
-            found.map(|v| v.map(|n| n.to_string()).join(".")),
-        ));
-    }
-    if dir.is_none() {
-        missing.push(Missing::Adapter);
-    }
-    if token.is_none() {
-        missing.push(Missing::Token);
-    }
-    let (Some(node), Some(claude), Some(dir), Some(token), true) =
-        (node, claude, dir, token, missing.is_empty())
-    else {
-        return Err(missing);
+    let package = kind.package();
+    let node = on_path("node")
+        .filter(|p| ask_version(p) >= Some(NODE))
+        .ok_or(Missing::Node);
+    // Codex vient avec son adaptateur.
+    let program = match kind {
+        Kind::Claude => claude::program(),
+        Kind::Codex => Ok(PathBuf::new()),
     };
-    let read = [Some(dir.clone()), claude.parent().map(Path::to_owned)];
-    Ok(Agent {
-        program: node,
-        args: vec![entry(&dir).to_string_lossy().into_owned()],
-        env: BTreeMap::from([
-            (
-                "CLAUDE_CODE_EXECUTABLE".to_owned(),
-                claude.to_string_lossy().into_owned(),
-            ),
-            ("CLAUDE_CODE_OAUTH_TOKEN".to_owned(), token),
-            // Enfermé, il ne peut ni se mettre à jour ni rendre compte d'autre chose que de la tâche.
-            ("DISABLE_AUTOUPDATER".to_owned(), "1".to_owned()),
-            ("DISABLE_TELEMETRY".to_owned(), "1".to_owned()),
-            // Propres à Windows, où l'atelier lui retire Bash. Son lanceur, qui garde en vie les commandes de fond, rend dans
-            // l'enclos le code 5 pour toutes : l'agent les croirait en échec.
-            #[cfg(windows)]
-            ("CLAUDE_CODE_USE_POWERSHELL_TOOL".to_owned(), "1".to_owned()),
-            #[cfg(windows)]
-            (
-                "CLAUDE_CODE_DISABLE_WINDOWS_SHELL_LAUNCHER".to_owned(),
-                "1".to_owned(),
-            ),
-        ]),
-        read: read.into_iter().flatten().collect(),
-        hosts: vec!["api.anthropic.com".to_owned()],
-    })
+    let dir = (package.dir().ok())
+        .filter(|d| package.installed(d))
+        .ok_or(Missing::Adapter);
+    match (node, program, dir, token(kind).ok_or(Missing::Token)) {
+        (Ok(node), Ok(program), Ok(dir), Ok(token)) => match kind {
+            Kind::Claude => Ok(claude::agent(node, &dir, &program, token)),
+            // Son programme de lancement n'a pas pu s'écrire : le réinstaller dit pourquoi.
+            Kind::Codex => codex::agent(node, &dir, token).map_err(|_| vec![Missing::Adapter]),
+        },
+        (node, program, dir, token) => Err([node.err(), program.err(), dir.err(), token.err()]
+            .into_iter()
+            .flatten()
+            .collect()),
+    }
 }
 
 #[cfg(test)]
@@ -222,40 +264,39 @@ mod tests {
         assert_eq!(version("2.1.353 (Claude Code)"), Some([2, 1, 353]));
         assert_eq!(version("22"), Some([22, 0, 0]));
         assert_eq!(version("rien"), None);
-        assert!(version("2.1.99") < Some(CLAUDE) && version("2.2.0") > Some(CLAUDE));
+        let least = Some([2, 1, 327]);
+        assert!(version("2.1.99") < least && version("2.2.0") > least);
         // Un programme absent ou muet n'est jamais assez récent.
         assert!(None < Some(NODE));
     }
 
     #[test]
-    fn the_program_behind_the_npm_command_is_found() {
-        let dir = tempfile::tempdir().unwrap();
-        let command = dir.path().join("claude.cmd");
-        assert_eq!(native(command.clone()), command);
-        let bin = dir
-            .path()
-            .join("node_modules/@anthropic-ai/claude-code/bin");
-        fs::create_dir_all(&bin).unwrap();
-        fs::write(bin.join("claude.exe"), "").unwrap();
-        assert_eq!(native(command), bin.join("claude.exe"));
-        let direct = dir.path().join("claude.exe");
-        assert_eq!(native(direct.clone()), direct);
-    }
-
-    #[test]
     fn only_the_pinned_adapter_counts() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(!installed(dir.path()));
-        let package = dir.path().join("node_modules").join(ADAPTER);
-        fs::create_dir_all(package.join("dist")).unwrap();
-        fs::write(package.join("dist/index.js"), "").unwrap();
-        fs::write(package.join("package.json"), r#"{"version":"0.1.0"}"#).unwrap();
-        assert!(!installed(dir.path()));
-        fs::write(
-            package.join("package.json"),
-            format!(r#"{{"version":"{ADAPTER_VERSION}"}}"#),
-        )
-        .unwrap();
-        assert!(installed(dir.path()));
+        let write = |dir: &Path, name: &str, version: &str| {
+            let package = dir.join("node_modules").join(name);
+            fs::create_dir_all(package.join("dist")).unwrap();
+            fs::write(package.join("dist/index.js"), "").unwrap();
+            let manifest = format!(r#"{{"version":"{version}"}}"#);
+            fs::write(package.join("package.json"), manifest).unwrap();
+        };
+        for kind in Kind::ALL {
+            let dir = tempfile::tempdir().unwrap();
+            let (dir, package) = (dir.path(), kind.package());
+            assert!(!package.installed(dir));
+            write(dir, package.adapter, "0.1.0");
+            if let Some((name, version)) = package.program {
+                write(dir, name, version);
+                write(dir, &format!("{name}-ici"), version);
+            }
+            assert!(!package.installed(dir));
+            write(dir, package.adapter, package.version);
+            assert!(package.installed(dir));
+            // Sans le programme de ce système, il ne partirait pas.
+            if let Some((name, _)) = package.program {
+                let real = dir.join("node_modules").join(format!("{name}-ici"));
+                fs::remove_dir_all(real).unwrap();
+                assert!(!package.installed(dir));
+            }
+        }
     }
 }

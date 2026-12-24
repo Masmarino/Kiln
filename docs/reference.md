@@ -321,17 +321,28 @@ Confier une tâche à un agent, et continuer à coder. Il travaille dans une cop
 validé compris, fichiers ignorés par Git exclus) ; vos fichiers ne changent pas. L'enclume de la bande de gauche ouvre le
 panneau.
 
-- **Agent** : Claude Code 2.1.327 ou plus, piloté par ACP. Kiln dit ce qui manque et installe l'adaptateur (80 Mo, npm). Il
-  faut un jeton à lui (`claude setup-token`), rangé à côté de l'état de Kiln, lisible par vous seul.
+- **Agent** : Claude Code ou Codex, au choix en haut du formulaire, et retenu pour le projet. Une tâche garde le sien jusqu'au
+  bout. Ils sont pilotés par ACP ; Kiln dit ce qui manque et l'installe depuis npm. Le jeton est rangé à côté de l'état de Kiln,
+  lisible par vous seul ; *Changer le jeton* le remplace, s'il expire par exemple.
+  - *Claude Code* : le vôtre, 2.1.327 ou plus, et un adaptateur de 80 Mo. Le jeton vient de `claude setup-token`.
+  - *Codex* : Kiln installe le sien, avec son adaptateur (400 à 500 Mo) ; celui de votre machine et ses réglages ne servent pas.
+    Il faut une clé d'API OpenAI, facturée à l'usage, ou un jeton d'accès de ChatGPT Business ou Enterprise. Un abonnement Plus
+    ou Pro ne suffit pas : Codex n'a pas de jeton pour eux.
 - **Accords** : il demande avant de lancer une commande ou de modifier un fichier ; la réponse ne vaut qu'une fois. Lire dans
-  la copie ne demande rien. Une pastille sur l'enclume signale une demande en attente.
+  la copie ne demande rien, sauf à Codex s'il passe par une commande. Une pastille sur l'enclume signale une demande en attente.
+  - Refuser une demande arrête Codex, alors que Claude Code continue autrement. Dites-lui ensuite quoi faire dans la suite de la
+    tâche.
 - **Enclos** : lui et ses commandes n'écrivent que dans la copie et deux dossiers à eux, et ne voient ni votre dossier
   personnel, ni le trousseau, ni Docker, ni les variables secrètes. `sandbox-exec` sur Mac, `bubblewrap` sous Linux (à
   installer), conteneurs de processus sous Windows ; sans lui, l'atelier refuse de démarrer.
 - **Sous Windows** : Windows 11 24H2 ou plus récent, avec les mises à jour de l'automne 2026. Rien à installer, et aucun droit
   changé sur vos fichiers. À savoir :
   - Le bash de Git n'y démarre pas (Git 2.56) : l'agent emploie PowerShell, et les crochets et scripts en shell échouent.
+  - Les raccourcis du Microsoft Store n'y démarrent pas : un `pwsh` ou un `python` qui en vient n'est pas proposé à l'agent, qui
+    emploie le PowerShell de Windows.
   - L'agent peut lire votre registre, donc vos variables d'environnement enregistrées dans Windows : n'y laissez pas de jeton.
+- **Codex** a été essayé pour de vrai dans l'enclos des trois systèmes (Linux dans WSL), face à un faux service ; pas encore
+  avec un vrai compte.
 - **Sous Linux** : essayé avec le vrai Claude Code sur Ubuntu 26.04 dans WSL, face à un faux serveur ; pas encore avec un vrai
   compte, ni sur une autre distribution. Celles qui interdisent les espaces de noms aux programmes ordinaires (AppArmor)
   bloquent `bubblewrap`, et Kiln le dit.
@@ -347,7 +358,8 @@ panneau.
   - Une adresse permise peut recevoir du code : Kiln voit à qui l'agent parle, pas ce qu'il envoie.
   - Sur Mac, un serveur que vous démarrez **après** l'agent lui répond, sauf aux ports habituels des bases de données (5432,
     3306, 27017…). Démarrez les vôtres avant la tâche.
-- Le projet doit être approuvé, et l'envoi de son code à Anthropic accepté, une fois par projet.
+- Le projet doit être approuvé, et l'envoi de son code accepté une fois par projet et par fournisseur : Anthropic pour Claude
+  Code, OpenAI pour Codex.
 - **Sans vous** : une tâche continue si vous changez d'onglet, remplacez son projet, fermez son onglet ou une des fenêtres. Rouvrez
   le projet pour la retrouver.
   - Quand elle finit, échoue ou attend un accord, Kiln le dit en bas de la fenêtre, et par une notification du système si vous

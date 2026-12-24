@@ -15,7 +15,7 @@ use futures::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Agent, End, Event, Order, Request, Workcopy, controles::Checks, run};
+use super::{Agent, End, Event, Order, Request, Workcopy, controles::Checks, outils::Kind, run};
 
 const FILE: &str = "tache.json";
 /// Le journal gardé : de quoi comprendre, pas de quoi remplir le disque.
@@ -83,6 +83,9 @@ pub struct Record {
     pub id: String,
     pub prompt: String,
     pub project: PathBuf,
+    /// Celui qui y travaille, du début à la fin : sa session n'est qu'à lui.
+    #[serde(default)]
+    pub agent: Kind,
     pub state: State,
     /// Le départ, en secondes depuis 1970, et la durée.
     pub started: u64,
@@ -114,6 +117,7 @@ impl Record {
             id: uuid::Uuid::new_v4().simple().to_string(),
             prompt: prompt.trim().to_owned(),
             project: project.to_owned(),
+            agent: Kind::default(),
             state: State::Running,
             started: now(),
             seconds: 0,
@@ -332,6 +336,20 @@ pub fn start(record: &Record, store: &Path, agent: Agent, next: Option<&str>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_task_from_before_codex_belongs_to_claude() {
+        let mut record = Record::new(Path::new("/p"), "x");
+        record.agent = Kind::Codex;
+        let mut text = serde_json::to_value(&record).unwrap();
+        assert_eq!(
+            serde_json::from_value::<Record>(text.clone()).unwrap(),
+            record
+        );
+        text.as_object_mut().unwrap().remove("agent");
+        let old: Record = serde_json::from_value(text).unwrap();
+        assert_eq!(old.agent, Kind::Claude);
+    }
 
     #[test]
     fn tasks_come_back_after_a_restart() {

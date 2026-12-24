@@ -3,11 +3,16 @@
 //! `kiln-atelier <projet> <dossier de la tâche> <accord: oui|non|edits|reseau> <arrêt en s, 0 : jamais> <tâche> -- <programme> [arguments]`
 //!
 //! `KILN_ATELIER_LIRE` : les dossiers du programme, séparés comme le `PATH`. `KILN_ATELIER_ENV` : les noms des variables à lui
-//! transmettre, séparés par des virgules. `KILN_ATELIER_HOTES` : les adresses à lui ouvrir en plus, de même.
+//! transmettre, séparés par des virgules. `KILN_ATELIER_HOTES` : les adresses à lui ouvrir en plus, de même. Le mode est celui de Claude
+//! Code. Un `<programme>` nommé `codex` ou `claude` est l'agent tel que Kiln le prépare.
 
 use std::{io::Write as _, path::PathBuf, time::Duration};
 
-use rsdev_core::atelier::{Agent, Event, Workcopy, run};
+use rsdev_core::atelier::{
+    Agent, Event, Workcopy,
+    outils::{self, Kind},
+    run,
+};
 
 fn main() {
     rsdev_core::atelier::enclos::relay_if_asked();
@@ -27,7 +32,10 @@ fn start() -> Result<(), String> {
     let stop: u64 = stop.parse().map_err(|_| "arrêt : un nombre de secondes")?;
     let copy = Workcopy::create(&PathBuf::from(root), &PathBuf::from(target))?;
     println!("Copie : {}", copy.dir.display());
-    let agent = Agent {
+    let known = Kind::ALL
+        .into_iter()
+        .find(|kind| rest.is_empty() && *program == format!("{kind:?}").to_lowercase());
+    let made = Agent {
         program: program.into(),
         args: rest.to_vec(),
         env: std::env::var("KILN_ATELIER_ENV")
@@ -42,6 +50,12 @@ fn start() -> Result<(), String> {
             .split(',')
             .map(str::to_owned)
             .collect(),
+        mode: "default".into(),
+        ..Agent::default()
+    };
+    let agent = match known {
+        Some(kind) => outils::agent(kind).map_err(|missing| format!("il manque {missing:?}"))?,
+        None => made,
     };
     let begun = std::time::Instant::now();
     let end = tokio::runtime::Builder::new_current_thread()

@@ -7,6 +7,8 @@
 //! L'agent et ses commandes sont enfermés (voir [`enclos`]). Kiln suit la copie depuis un dépôt à part, que l'agent ne voit
 //! pas : lancer Git dans la copie obéirait à une configuration qu'il a pu écrire, donc hors de l'enclos.
 
+mod claude;
+mod codex;
 pub mod controles;
 mod depart;
 pub mod echecs;
@@ -29,15 +31,15 @@ use agent_client_protocol::{
     AcpAgent, AcpAgentConfig, Client,
     schema::ProtocolVersion,
     v1::schema::{
-        CancelNotification, ContentBlock, InitializeRequest, NewSessionRequest,
-        PermissionOptionKind, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest,
-        RequestPermissionResponse, ResumeSessionRequest, SelectedPermissionOutcome,
-        SessionNotification, SessionUpdate, SetSessionModeRequest, StopReason, TextContent,
+        AuthenticateRequest, CancelNotification, ContentBlock, ErrorCode, InitializeRequest,
+        NewSessionRequest, PermissionOptionKind, PromptRequest, RequestPermissionOutcome,
+        RequestPermissionRequest, RequestPermissionResponse, ResumeSessionRequest,
+        SelectedPermissionOutcome, SessionNotification, SessionUpdate, SetSessionModeRequest,
+        SetSessionTitleRequest, StopReason, TextContent,
     },
 };
 use futures::future::BoxFuture;
 use passerelle::Gateway;
-use serde_json::json;
 
 /// Le programme qui parle ACP, et ce qu'on ajoute à son environnement.
 #[derive(Debug, Clone, Default)]
@@ -49,6 +51,29 @@ pub struct Agent {
     pub read: Vec<PathBuf>,
     /// Les adresses de son fournisseur, en plus des dépôts de paquets.
     pub hosts: Vec<String>,
+    /// Le mode, parmi les siens, où il demande avant d'agir. Il est imposé : un agent qui le refuse ne travaille pas.
+    pub mode: String,
+    /// Ses réglages, passés à l'ouverture d'une session.
+    pub meta: Option<Meta>,
+    /// De quoi le connecter, s'il ne trouve pas son jeton dans son environnement.
+    pub login: Option<Login>,
+    /// La variable qui lui dit où ranger ses fichiers passagers, s'il ne suit pas celle du système.
+    pub temp: Option<&'static str>,
+}
+
+type Meta = serde_json::Map<String, serde_json::Value>;
+
+/// Une connexion par le protocole : rien n'en passe par l'environnement, que ses commandes liraient.
+#[derive(Clone)]
+pub struct Login {
+    pub method: String,
+    pub meta: Option<Meta>,
+}
+
+impl std::fmt::Debug for Login {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "Login({})", self.method)
+    }
 }
 
 /// Une demande d'accord de l'agent, avant d'agir.
@@ -393,6 +418,21 @@ fn answer(request: &RequestPermissionRequest, allowed: bool) -> RequestPermissio
     RequestPermissionResponse::new(outcome)
 }
 
+/// Le titre d'une demande, avec les fichiers visés qu'il ne nomme pas : Codex écrit seulement « Edit files ».
+fn named_files<'a>(title: &str, paths: impl Iterator<Item = &'a Path>, copy: &Path) -> String {
+    let mut said = title.to_owned();
+    for path in paths {
+        let shown = path.strip_prefix(copy).unwrap_or(path).to_string_lossy();
+        // En entier, et reconnaissable : dans « Edit files », un fichier nommé « files » passerait inaperçu.
+        let named = |word: &str| word.trim_matches(['`', '"', '\'']) == shown;
+        if !shown.contains(['.', '/', '\\']) || !title.split_whitespace().any(named) {
+            said.push('\n');
+            said.push_str(&shown);
+        }
+    }
+    said
+}
+
 fn label<T: serde::Serialize>(value: &T) -> String {
     serde_json::to_value(value)
         .ok()
@@ -427,11 +467,17 @@ pub async fn run(
     )?;
     let mut enclosure = copy.enclosure(agent.read);
     enclosure.door = Some(gateway.door());
-    let launch = enclosure.launch(&agent.program, &agent.args, &agent.env)?;
+    let mut env = agent.env;
+    if let Some(name) = agent.temp {
+        env.insert(name.into(), enclosure.temp.to_string_lossy().into_owned());
+    }
+    let launch = enclosure.launch(&agent.program, &agent.args, &env)?;
+    let (mode, meta, login) = (agent.mode, agent.meta, agent.login);
     let config = AcpAgentConfig::new(launch.program)
         .args(launch.args)
         .envs(launch.env);
     let (told, named, dir) = (tell.clone(), tell.clone(), copy.dir.clone());
+    let place = dir.clone();
     // Un agent qui sort mal une fois la tâche finie ne la fait pas passer pour ratée.
     let ended = Arc::new(Mutex::new(None));
     let outcome = ended.clone();
@@ -467,8 +513,10 @@ pub async fn run(
         .on_receive_request(
             async move |asked: RequestPermissionRequest, responder, agent| {
                 let fields = &asked.tool_call.fields;
+                let paths = fields.locations.iter().flatten().map(|l| l.path.as_path());
+                let title = fields.title.as_deref().unwrap_or_default();
                 let request = Request {
-                    title: fields.title.clone().unwrap_or_default(),
+                    title: named_files(title, paths, &place),
                     kind: fields.kind.as_ref().map(label).unwrap_or_default(),
                     network: false,
                 };
@@ -488,19 +536,11 @@ pub async fn run(
                 .block_task()
                 .await?
                 .agent_capabilities;
-            // Le bash de Git ne démarre pas dans l'enclos de Windows : l'agent y emploie PowerShell.
-            let without: &[&str] = if cfg!(windows) {
-                &["Bash", "Monitor"]
-            } else {
-                &[]
-            };
-            // Les permissions et crochets personnels de Claude Code ne valent pas ici : seul le projet compte.
-            let meta = json!({ "claudeCode": { "options": {
-                "settingSources": ["project"],
-                "allowDangerouslySkipPermissions": false,
-                "disallowedTools": without,
-            } } });
-            let meta = meta.as_object().cloned();
+            if let Some(login) = login {
+                let mut ask = AuthenticateRequest::new(login.method);
+                ask.meta = login.meta;
+                agent.send_request(ask).block_task().await?;
+            }
             let mut resumed = None;
             if let Some(session) = order.session
                 && able.session_capabilities.resume.is_some()
@@ -523,9 +563,14 @@ pub async fn run(
                 }
             };
             named(Event::Session(session.to_string()));
-            // L'adaptateur démarre en « auto », où l'agent s'accorde beaucoup lui-même : on impose de demander.
+            // Sans titre, l'adaptateur de Codex en fait chercher un par une seconde session : elle se paie, et n'a pas nos
+            // règles. Un refus n'empêche pas de travailler.
+            if able.session_capabilities.title.is_some() {
+                let title = SetSessionTitleRequest::new(session.clone(), "Tâche de Kiln");
+                agent.send_request(title).block_task().await.ok();
+            }
             agent
-                .send_request(SetSessionModeRequest::new(session.clone(), "default"))
+                .send_request(SetSessionModeRequest::new(session.clone(), mode))
                 .block_task()
                 .await?;
             let prompt = PromptRequest::new(
@@ -561,6 +606,9 @@ pub async fn run(
     let ended = ended.lock().unwrap().take();
     match (ended, connection) {
         (Some(end), _) => Ok(end),
+        (None, Err(error)) if error.code == ErrorCode::AuthRequired => Err(
+            "son service refuse le jeton ou la clé. Changez-le dans « Nouvelle tâche », puis relancez".into(),
+        ),
         (None, Err(error)) => Err(error.to_string()),
         (None, Ok(())) => Err("l'agent s'est arrêté sans répondre".into()),
     }
@@ -708,14 +756,17 @@ mod tests {
 import json, os, sys
 def send(m): print(json.dumps({"jsonrpc": "2.0", **m}), flush=True)
 def read(): return json.loads(sys.stdin.readline())
-session = {"sessionId": "s"}
+session = {"sessionId": "s"}; key = None
 while True:
     m = read(); way = m.get("method"); done = lambda r: send({"id": m["id"], "result": r})
-    if way == "initialize": done({"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"resume": {}}}})
+    if way == "initialize": done({"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"resume": {}, "title": {}}}})
+    elif way == "authenticate": key = m["params"]["_meta"]["cle"]; done({})
     elif way == "session/resume":
         if m["params"]["sessionId"] == "s": os.chdir(m["params"]["cwd"]); done({})
         else: send({"id": m["id"], "error": {"code": -32002, "message": "inconnue"}})
-    elif way == "session/new": os.chdir(m["params"]["cwd"]); done(session)
+    elif way == "session/new":
+        os.chdir(m["params"]["cwd"]); open("ouverture", "w").write(json.dumps([key, m["params"].get("_meta"), os.environ.get("ICI")])); done(session)
+    elif way == "session/set_title": open("titre", "w").write(m["params"]["title"]); done({"title": "x"})
     elif way == "session/set_mode": open("mode", "w").write(m["params"]["modeId"]); done({})
     elif way == "session/prompt":
         prompt = m["id"]; open("demande", "w").write(m["params"]["prompt"][0]["text"])
@@ -751,6 +802,7 @@ while True:
         let agent = Agent {
             program: "python3".into(),
             args: vec!["-c".into(), FAKE.into()],
+            mode: "default".into(),
             ..Agent::default()
         };
         let events = Arc::new(Mutex::new(Vec::new()));
@@ -793,6 +845,74 @@ while True:
         assert_eq!(end, End::Done);
         assert_eq!(read(&copy, "a.txt"), "un\n");
         assert_eq!(read(&copy, "choix"), "no");
+    }
+
+    #[test]
+    fn a_request_names_the_files_it_is_about() {
+        let copy = Path::new("/t/copie");
+        let paths = ["/t/copie/a.txt", "/t/copie/src/b.rs", "/ailleurs/c"].map(Path::new);
+        assert_eq!(
+            named_files("Edit files", paths.into_iter(), copy),
+            "Edit files\na.txt\nsrc/b.rs\n/ailleurs/c"
+        );
+        assert_eq!(
+            named_files(
+                "Edit files",
+                [Path::new("/t/copie/files")].into_iter(),
+                copy
+            ),
+            "Edit files\nfiles"
+        );
+        // Claude Code les nomme déjà.
+        assert_eq!(
+            named_files("Edit `a.txt`", paths.into_iter().take(1), copy),
+            "Edit `a.txt`"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_agent_gets_its_login_its_settings_and_its_folder() {
+        let (dir, root) = project();
+        let copy = Workcopy::create(&root, &dir.path().join("copie")).unwrap();
+        let object = |value: serde_json::Value| value.as_object().cloned();
+        let agent = Agent {
+            program: "python3".into(),
+            args: vec!["-c".into(), FAKE.into()],
+            mode: "a-moi".into(),
+            meta: object(serde_json::json!({ "reglage": 1 })),
+            login: Some(Login {
+                method: "cle".into(),
+                meta: object(serde_json::json!({ "cle": "xyz789" })),
+            }),
+            temp: Some("ICI"),
+            ..Agent::default()
+        };
+        assert!(!format!("{agent:?}").contains("xyz789"));
+        let order = Order {
+            text: "fais".into(),
+            ..Order::default()
+        };
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(run(
+                agent,
+                &copy,
+                order,
+                |_| Box::pin(std::future::ready(false)),
+                |_| {},
+                std::future::pending(),
+            ))
+            .unwrap();
+        let read = |name: &str| fs::read_to_string(copy.dir.join(name)).unwrap();
+        assert_eq!(read("mode"), "a-moi");
+        assert_eq!(read("titre"), "Tâche de Kiln");
+        let opened: serde_json::Value = serde_json::from_str(&read("ouverture")).unwrap();
+        let temp = copy.enclosure(Vec::new()).temp;
+        let wanted = serde_json::json!(["xyz789", { "reglage": 1 }, temp.to_str().unwrap()]);
+        assert_eq!(opened, wanted);
     }
 
     #[cfg(unix)]

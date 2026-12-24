@@ -109,6 +109,8 @@ impl Enclosure {
         }
         let mut read: Vec<String> = read.iter().map(|p| text(p)).collect::<Result<_, _>>()?;
         let path = std::env::var("PATH").unwrap_or_default();
+        let kept = without_store(all.get("PATH").unwrap_or(&path))?;
+        all.insert("PATH".into(), kept);
         let lists = [&path].into_iter().chain(compilers().values());
         read.extend(installed_for_all(lists.flat_map(std::env::split_paths)));
         let contract = Contract {
@@ -150,6 +152,18 @@ fn compilers() -> &'static BTreeMap<String, String> {
             .filter_map(|(k, v)| Some((k.to_str()?.to_uppercase(), v.to_str()?.to_owned())))
             .collect()
     })
+}
+
+/// Ce `PATH` sans les raccourcis du Microsoft Store : ils ne démarrent pas dans l'enclos, et un agent qui y trouve `pwsh`
+/// le choisit avant le PowerShell de Windows.
+fn without_store(path: &str) -> Result<String, String> {
+    let store = |dir: &PathBuf| {
+        dir.components()
+            .any(|part| part.as_os_str().eq_ignore_ascii_case("WindowsApps"))
+    };
+    let kept = std::env::split_paths(path).filter(|dir| !store(dir));
+    let kept = std::env::join_paths(kept).map_err(|e| e.to_string())?;
+    text(Path::new(&kept))
 }
 
 /// Les programmes installés pour tous, et parmi `dirs` ceux qui sont hors du dossier personnel, seuls : leur parent pourrait

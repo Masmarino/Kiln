@@ -6,7 +6,7 @@ Rust, TypeScript et JavaScript (Angular, React, Vue, Svelte, NestJS), Java, Kotl
 débogueur, bases de données, services, Docker, Kubernetes, GitHub et audit de sécurité dans la même fenêtre. Léger : environ
 100 Mo seul, et des limites de mémoire et de processeur réglables pour chaque serveur de langage.
 
-**L'atelier** confie une tâche à Claude Code dans une copie du projet, enfermée ; vous relisez ses changements bloc par bloc,
+**L'atelier** confie une tâche à Claude Code ou à Codex dans une copie du projet, enfermée ; vous relisez ses changements bloc par bloc,
 et seul ce que vous reprenez arrive dans votre code. Sous Windows, il demande Windows 11 24H2 ou plus récent, à jour.
 
 **Le débogueur** s'arrête dans votre source : une application web dans Chrome, un serveur NestJS, un test Vitest, Jest ou

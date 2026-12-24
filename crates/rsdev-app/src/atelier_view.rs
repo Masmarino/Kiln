@@ -1,13 +1,13 @@
 //! Le panneau « Atelier » : confier une tâche à un agent dans une copie du projet, suivre, accorder, arrêter.
 
 use std::{
-    collections::{BTreeSet, HashMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     path::PathBuf,
 };
 
 use futures::{StreamExt as _, channel::oneshot};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _,
+    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputState, Textarea, TextareaState},
@@ -19,7 +19,7 @@ use rsdev_core::atelier::{
     Agent, Request, Workcopy,
     controles::{self, Added, Checks, Outcome, Run},
     echecs::Blame,
-    outils::{self, Missing},
+    outils::{self, Kind, Missing},
     taches::{self, Line, Record, Remark, Signal, State},
 };
 
@@ -32,8 +32,10 @@ use crate::{
 pub enum AtelierEvent {
     /// Une tâche demande à partir : le projet doit être enregistré d'abord.
     Start,
-    /// L'utilisateur accepte que l'agent envoie du code de ce projet à son fournisseur.
-    Consent,
+    /// L'utilisateur accepte que cet agent envoie du code de ce projet à son fournisseur.
+    Consent(Kind),
+    /// L'agent des prochaines tâches : le garder.
+    Choose(Kind),
     /// Les adresses permises au projet ont changé : les garder.
     Hosts(BTreeSet<String>),
     /// Relire les changements de cette tâche, dans cette copie.
@@ -85,12 +87,15 @@ type Changes = Vec<(String, usize, usize)>;
 pub struct Atelier {
     root: Option<PathBuf>,
     store: Option<PathBuf>,
-    /// Le projet est approuvé, et l'envoi de son code à l'agent accepté.
+    /// Le projet est approuvé, et l'envoi de son code accepté pour ces agents.
     trusted: bool,
-    consent: bool,
+    consents: BTreeSet<Kind>,
     /// Les adresses permises à toutes les tâches du projet.
     hosts: BTreeSet<String>,
-    agent: Option<Result<Agent, Vec<Missing>>>,
+    /// Chaque agent, prêt ou ce qui lui manque. Absent : on le cherche.
+    agents: BTreeMap<Kind, Result<Agent, Vec<Missing>>>,
+    /// Celui des prochaines tâches.
+    kind: Kind,
     checking: Option<Task<()>>,
     installing: bool,
     error: Option<SharedString>,
@@ -244,9 +249,10 @@ impl Atelier {
             root: None,
             store: None,
             trusted: false,
-            consent: false,
+            consents: BTreeSet::new(),
             hosts: BTreeSet::new(),
-            agent: None,
+            agents: BTreeMap::new(),
+            kind: Kind::default(),
             checking: None,
             installing: false,
             error: None,
@@ -285,7 +291,7 @@ impl Atelier {
             cx.new(|cx| {
                 InputState::new(window, cx)
                     .masked(true)
-                    .placeholder("Jeton de claude setup-token")
+                    .placeholder("Collez-le ici")
             }),
         )
     }
@@ -362,7 +368,7 @@ impl Atelier {
         self.changes.clear();
         self.records.clear();
         self.selected = None;
-        self.consent = false;
+        self.consents.clear();
         self.hosts.clear();
         self.root = Some(root);
         self.store = None;
@@ -388,8 +394,24 @@ impl Atelier {
         }
     }
 
-    pub fn set_consent(&mut self, consent: bool) {
-        self.consent = consent;
+    pub fn set_consents(&mut self, consents: BTreeSet<Kind>) {
+        self.consents = consents;
+    }
+
+    pub fn set_kind(&mut self, kind: Kind) {
+        self.kind = kind;
+    }
+
+    fn choose(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+        if self.kind != kind {
+            self.kind = kind;
+            self.error = None;
+            // Ce qui y est collé est pour l'autre.
+            self.token
+                .update(cx, |field, cx| field.set_value("", window, cx));
+            cx.emit(AtelierEvent::Choose(kind));
+        }
+        cx.notify();
     }
 
     pub fn set_hosts(&mut self, hosts: BTreeSet<String>) {
@@ -449,12 +471,13 @@ impl Atelier {
     }
 
     fn check(&mut self, cx: &mut Context<Self>) {
-        let found = cx.background_spawn(async { outils::agent() });
+        let found =
+            cx.background_spawn(async { Kind::ALL.map(|kind| (kind, outils::agent(kind))) });
         self.checking = Some(cx.spawn(async move |this, cx| {
             let found = found.await;
             this.update(cx, |this, cx| {
                 this.checking = None;
-                this.agent = Some(found);
+                this.agents = found.into_iter().collect();
                 cx.notify();
             })
             .ok();
@@ -465,7 +488,8 @@ impl Atelier {
     fn install(&mut self, cx: &mut Context<Self>) {
         self.installing = true;
         self.error = None;
-        let done = cx.background_spawn(async { outils::install_adapter() });
+        let kind = self.kind;
+        let done = cx.background_spawn(async move { outils::install_adapter(kind) });
         cx.spawn(async move |this, cx| {
             let done = done.await;
             this.update(cx, |this, cx| {
@@ -483,27 +507,35 @@ impl Atelier {
 
     fn save_token(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let token = self.token.read(cx).value();
-        self.error = outils::save_token(&token).err().map(Into::into);
+        self.error = outils::save_token(self.kind, &token).err().map(Into::into);
         // Le jeton ne reste pas dans le champ, même refusé.
         self.token
             .update(cx, |field, cx| field.set_value("", window, cx));
         self.check(cx);
     }
 
+    /// Un jeton expiré ou refusé : on en demande un autre. Une tâche en cours garde le sien.
+    fn forget_token(&mut self, cx: &mut Context<Self>) {
+        self.error = outils::forget_token(self.kind).err().map(Into::into);
+        self.check(cx);
+    }
+
     /// Lance la tâche écrite dans le formulaire. Le projet vient d'être enregistré.
     pub fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let prompt = self.prompt.read(cx).value().trim().to_owned();
+        let kind = self.kind;
         let (Some(root), Some(store), Some(Ok(agent)), true, true, false) = (
             self.root.clone(),
             self.store.clone(),
-            self.agent.clone(),
+            self.agents.get(&kind).cloned(),
             self.trusted,
-            self.consent,
+            self.consents.contains(&kind),
             prompt.is_empty(),
         ) else {
             return;
         };
-        let record = Record::new(&root, &prompt);
+        let mut record = Record::new(&root, &prompt);
+        record.agent = kind;
         if let Err(error) = record.save(&store) {
             self.error = Some(format!("Tâche non créée : {error}").into());
             return cx.notify();
@@ -520,11 +552,23 @@ impl Atelier {
     /// Renvoie l'agent au travail dans la même copie. `shown` est ce que le journal en garde.
     fn follow(&mut self, id: &str, text: &str, shown: &str, cx: &mut Context<Self>) -> bool {
         let busy = self.running.contains_key(id) || self.controls.contains_key(id);
+        // Celui qui a commencé : un autre n'aurait ni sa session, ni votre accord.
+        let Some(kind) = self.records.iter().find(|r| r.id == id).map(|r| r.agent) else {
+            return false;
+        };
+        if !matches!(self.agents.get(&kind), Some(Ok(_))) || !self.consents.contains(&kind) {
+            let name = kind.name();
+            self.error = Some(
+                format!("{name} n'est pas prêt : choisissez-le dans « Nouvelle tâche » pour voir ce qui lui manque.").into(),
+            );
+            cx.notify();
+            return false;
+        }
         let (Some(store), Some(Ok(agent)), true, true, false) = (
             self.store.clone(),
-            self.agent.clone(),
+            self.agents.get(&kind).cloned(),
             self.trusted,
-            self.consent,
+            self.consents.contains(&kind),
             busy || text.trim().is_empty(),
         ) else {
             return false;
@@ -1017,7 +1061,7 @@ impl Atelier {
                     .child("Avant la première tâche"),
             )
             .children(missing.iter().map(|missing| {
-                let row = h_flex().gap_3().items_start().child(
+                let row = h_flex().w_full().gap_3().items_start().child(
                     icon("circle-alert")
                         .text_color(cx.theme().warning)
                         .mt(px(2.)),
@@ -1037,7 +1081,14 @@ impl Atelier {
                     )),
                     Missing::Adapter => row
                         .child(Self::note(
-                            "L'adaptateur entre Kiln et Claude Code, environ 80 Mo, téléchargé depuis npm.",
+                            match self.kind {
+                                Kind::Claude => {
+                                    "L'adaptateur entre Kiln et Claude Code, environ 80 Mo, téléchargé depuis npm."
+                                }
+                                Kind::Codex => {
+                                    "Codex et son adaptateur pour Kiln, environ 400 à 500 Mo, téléchargés depuis npm."
+                                }
+                            },
                             cx,
                         ))
                         .child(
@@ -1054,9 +1105,18 @@ impl Atelier {
                         ),
                     Missing::Token => row.child(
                         v_flex()
+                            .flex_1()
+                            .min_w_0()
                             .gap_2()
                             .child(Self::note(
-                                "Un jeton pour Claude Code, qui ne voit pas votre trousseau. Lancez claude setup-token dans un terminal, puis collez le jeton ici. Il reste sur cet ordinateur.",
+                                match self.kind {
+                                    Kind::Claude => {
+                                        "Un jeton pour Claude Code, qui ne voit pas votre trousseau. Lancez claude setup-token dans un terminal, puis collez le jeton ici. Il reste sur cet ordinateur."
+                                    }
+                                    Kind::Codex => {
+                                        "Une clé d'API OpenAI (sk-…), facturée à l'usage, ou un jeton d'accès de Codex (at-…), réservé à ChatGPT Business et Enterprise. Un abonnement Plus ou Pro ne suffit pas. Collez-la ici : elle reste sur cet ordinateur."
+                                    }
+                                },
                                 cx,
                             ))
                             .child(
@@ -1079,21 +1139,40 @@ impl Atelier {
     }
 
     fn render_form(&self, cx: &mut Context<Self>) -> Div {
-        let form = v_flex().gap_3().max_w(px(620.));
-        match &self.agent {
-            None => return form.child(Self::note("Recherche de Claude Code…", cx)),
-            Some(Err(missing)) => return self.render_missing(missing, cx),
+        let kind = self.kind;
+        let choice = h_flex()
+            .gap_1()
+            .children(Kind::ALL.into_iter().enumerate().map(|(ix, other)| {
+                Button::new(("atelier-agent", ix))
+                    .label(other.name())
+                    .small()
+                    .ghost()
+                    .selected(kind == other)
+                    // Un autre s'installe : son résultat serait pris pour celui-ci.
+                    .disabled(self.installing)
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.choose(other, window, cx)),
+                    )
+            }));
+        let form = v_flex().gap_3().max_w(px(620.)).child(choice);
+        match self.agents.get(&kind) {
+            None => {
+                let name = kind.name();
+                return form.child(Self::note(format!("Recherche de {name}…"), cx));
+            }
+            Some(Err(missing)) => return form.child(self.render_missing(missing, cx)),
             Some(Ok(_)) => {}
         }
-        if !self.consent {
+        if !self.consents.contains(&kind) {
+            let (name, provider) = (kind.name(), kind.provider());
             return form
                 .child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("Envoyer du code de ce projet à Anthropic ?"),
+                        .child(format!("Envoyer du code de ce projet à {provider} ?")),
                 )
                 .child(Self::note(
-                    "Claude Code lit une copie du projet et en envoie des extraits à Anthropic pour travailler. Les fichiers ignorés par Git, comme les .env, ne sont pas dans la copie. Sur Internet, il ne joint qu'Anthropic et les dépôts de paquets, et Kiln vous demande pour le reste.",
+                    format!("{name} lit une copie du projet et en envoie des extraits à {provider} pour travailler. Les fichiers ignorés par Git, comme les .env, ne sont pas dans la copie. Sur Internet, il ne joint qu'{provider} et les dépôts de paquets, et Kiln vous demande pour le reste."),
                     cx,
                 ))
                 .child(h_flex().child(
@@ -1101,7 +1180,9 @@ impl Atelier {
                         .label("Accepter pour ce projet")
                         .small()
                         .primary()
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(AtelierEvent::Consent))),
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(AtelierEvent::Consent(kind))
+                        })),
                 ));
         }
         form.child(
@@ -1129,7 +1210,15 @@ impl Atelier {
                 .child(Self::note(
                     "Dans une copie : vos fichiers ne changent pas.",
                     cx,
-                )),
+                ))
+                .child(div().flex_1())
+                .child(
+                    Button::new("atelier-forget-token")
+                        .label("Changer le jeton")
+                        .small()
+                        .ghost()
+                        .on_click(cx.listener(|this, _, _, cx| this.forget_token(cx))),
+                ),
         )
         .children((!self.hosts.is_empty()).then(|| {
             v_flex()
@@ -1472,9 +1561,10 @@ impl Atelier {
                     )
                     .child(Self::note(
                         if running || record.seconds == 0 || self.controls.contains_key(&id) {
-                            status
+                            format!("{status}, avec {}", record.agent.name())
                         } else {
-                            format!("{status}, en {}", duration(record.seconds))
+                            let (name, time) = (record.agent.name(), duration(record.seconds));
+                            format!("{status}, en {time}, avec {name}")
                         },
                         cx,
                     )),
@@ -1780,8 +1870,8 @@ impl Render for Atelier {
 mod tests {
     // Pas de `super::*` : il ramènerait la macro `test` de GPUI, que `#[test]` appellerait en boucle.
     use super::{
-        Agent, Atelier, AtelierEvent, Blame, Checking, Checks, Line, Outcome, Reply, Request, Run,
-        Running, Signal, State, Then, broken, duration, outils, taches, verdict,
+        Agent, Atelier, AtelierEvent, Blame, Checking, Checks, Kind, Line, Outcome, Reply, Request,
+        Run, Running, Signal, State, Then, broken, duration, outils, taches, verdict,
     };
     use gpui_kit::TestAppContext;
     use rsdev_core::atelier::echecs::Tests;
@@ -1807,23 +1897,57 @@ mod tests {
             this.set_project(dir.path().to_owned());
             this.store = Some(dir.path().join("taches"));
             // Un programme absent : la tâche part, et échoue sans rien lancer.
-            this.agent = Some(Ok(Agent::default()));
+            this.agents.insert(Kind::Codex, Ok(Agent::default()));
+            this.set_kind(Kind::Codex);
             this.prompt
                 .update(cx, |field, cx| field.set_value("Corrige", window, cx));
             for (trusted, consent) in [(false, false), (true, false), (false, true)] {
                 this.set_trusted(trusted);
-                this.set_consent(consent);
+                // L'accord donné pour un fournisseur ne vaut pas pour l'autre.
+                let given = if consent { Kind::Codex } else { Kind::Claude };
+                this.set_consents([given].into());
                 this.start(window, cx);
                 assert!(this.records.is_empty(), "{trusted} {consent}");
             }
             this.set_trusted(true);
-            this.set_consent(true);
+            this.set_consents([Kind::Codex].into());
             this.start(window, cx);
             assert_eq!(this.records.len(), 1);
+            assert_eq!(this.records[0].agent, Kind::Codex);
             assert!(this.running.contains_key(&this.records[0].id));
             // Retirer la confiance arrête tout.
             this.set_trusted(false);
             assert!(this.running.is_empty());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_task_goes_on_with_the_agent_that_began_it(cx: &mut TestAppContext) {
+        let dir = project();
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(Atelier::new);
+        view.update(cx, |this, cx| {
+            this.set_project(dir.path().to_owned());
+            this.store = Some(dir.path().join("taches"));
+            this.set_trusted(true);
+            let mut record = taches::Record::new(dir.path(), "Corrige");
+            record.agent = Kind::Codex;
+            record.state = State::Review;
+            let id = record.id.clone();
+            this.records.push(record);
+            // Claude Code est prêt et choisi, mais la tâche est à Codex.
+            this.agents.insert(Kind::Claude, Ok(Agent::default()));
+            this.set_consents(Kind::ALL.into());
+            assert!(!this.follow(&id, "encore", "encore", cx));
+            assert!(this.error.as_ref().unwrap().contains("Codex"));
+            this.agents.insert(Kind::Codex, Ok(Agent::default()));
+            this.set_consents([Kind::Claude].into());
+            assert!(!this.follow(&id, "encore", "encore", cx));
+            // Prêt et accepté : seul le texte manque encore. Rien ne part, un vrai fil survivrait à ce test.
+            this.set_consents(Kind::ALL.into());
+            this.error = None;
+            assert!(!this.follow(&id, " ", " ", cx));
+            assert!(this.error.is_none());
         });
     }
 
@@ -2065,6 +2189,9 @@ mod tests {
     #[test]
     fn durations_are_short() {
         assert_eq!([59, 60, 3725].map(duration), ["59 s", "1 min", "1 h 02"]);
-        assert!(outils::token_file().is_some());
+        assert_ne!(
+            outils::token_file(Kind::Claude),
+            outils::token_file(Kind::Codex)
+        );
     }
 }
