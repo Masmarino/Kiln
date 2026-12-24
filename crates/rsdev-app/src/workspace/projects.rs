@@ -240,12 +240,16 @@ impl Workspace {
         self.review = None;
         self.panel = Some(Panel::Atelier);
         // Les réglages ne sont lus qu'après l'ouverture du projet : l'accord se relit ici.
-        let consent =
-            (self.root.as_ref()).is_some_and(|root| self.state.atelier_projects.contains(root));
+        let consents = (self.root.as_ref())
+            .map(|root| self.state.atelier_consents(root))
+            .unwrap_or_default();
+        let kind = (self.root.as_ref()).and_then(|root| self.state.atelier_agents.get(root));
+        let kind = kind.copied().unwrap_or_default();
         let hosts = (self.root.as_ref()).and_then(|root| self.state.atelier_hosts.get(root));
         let hosts = hosts.cloned().unwrap_or_default();
         self.atelier.update(cx, |view, cx| {
-            view.set_consent(consent);
+            view.set_consents(consents);
+            view.set_kind(kind);
             view.set_hosts(hosts);
             view.open(cx);
         });
@@ -307,16 +311,21 @@ impl Workspace {
                     self.atelier.update(cx, |view, cx| view.start(window, cx));
                 }
             }
-            AtelierEvent::Consent => {
+            AtelierEvent::Consent(kind) => {
                 if let Some(root) = self.root.clone() {
-                    if !self.state.atelier_projects.contains(&root) {
-                        self.state.atelier_projects.push(root);
-                    }
+                    self.state.allow_atelier(&root, *kind);
                     self.persist(cx);
+                    let consents = self.state.atelier_consents(&root);
                     self.atelier.update(cx, |view, cx| {
-                        view.set_consent(true);
+                        view.set_consents(consents);
                         cx.notify();
                     });
+                }
+            }
+            AtelierEvent::Choose(kind) => {
+                if let Some(root) = self.root.clone() {
+                    self.state.atelier_agents.insert(root, *kind);
+                    self.persist(cx);
                 }
             }
             AtelierEvent::Hosts(hosts) => {

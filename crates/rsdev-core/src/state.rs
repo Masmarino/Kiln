@@ -9,6 +9,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::atelier::outils::Kind;
+
 const RECENT: usize = 12;
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
@@ -96,8 +98,11 @@ pub struct State {
     pub security_marks: bool,
     /// Les projets approuvés : seuls ceux-là peuvent lancer leurs outils (voir [`crate::trust`]).
     pub trusted_projects: Vec<crate::trust::Trusted>,
-    /// Les projets dont l'atelier peut envoyer du code au fournisseur de l'agent.
+    /// Les projets dont l'atelier peut envoyer du code à Anthropic, puis à OpenAI : un accord par fournisseur.
     pub atelier_projects: Vec<PathBuf>,
+    pub atelier_openai_projects: Vec<PathBuf>,
+    /// L'agent des nouvelles tâches d'un projet, s'il n'est pas celui par défaut.
+    pub atelier_agents: BTreeMap<PathBuf, Kind>,
     /// Les adresses que l'atelier peut joindre pour un projet, en plus des dépôts de paquets.
     pub atelier_hosts: BTreeMap<PathBuf, BTreeSet<String>>,
     /// Les outils que la fenêtre d'installation a déjà proposés : elle ne revient d'elle-même que pour un nouveau.
@@ -146,6 +151,8 @@ impl Default for State {
             security_marks: true,
             trusted_projects: Vec::new(),
             atelier_projects: Vec::new(),
+            atelier_openai_projects: Vec::new(),
+            atelier_agents: BTreeMap::new(),
             atelier_hosts: BTreeMap::new(),
             tools_offered: Default::default(),
             no_update_check: false,
@@ -167,6 +174,32 @@ pub fn default_path() -> Option<PathBuf> {
 }
 
 impl State {
+    fn atelier_list(&mut self, kind: Kind) -> &mut Vec<PathBuf> {
+        match kind {
+            Kind::Claude => &mut self.atelier_projects,
+            Kind::Codex => &mut self.atelier_openai_projects,
+        }
+    }
+
+    /// Les agents à qui l'utilisateur a permis d'envoyer du code de ce projet.
+    pub fn atelier_consents(&self, root: &Path) -> BTreeSet<Kind> {
+        [
+            (Kind::Claude, &self.atelier_projects),
+            (Kind::Codex, &self.atelier_openai_projects),
+        ]
+        .into_iter()
+        .filter(|(_, list)| list.iter().any(|p| p == root))
+        .map(|(kind, _)| kind)
+        .collect()
+    }
+
+    pub fn allow_atelier(&mut self, root: &Path, kind: Kind) {
+        let list = self.atelier_list(kind);
+        if !list.iter().any(|p| p == root) {
+            list.push(root.to_owned());
+        }
+    }
+
     /// Un fichier absent ou illisible donne un état vide.
     pub fn load(path: &Path) -> Self {
         fs::read(path)
@@ -198,6 +231,19 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_provider_has_its_own_consent() {
+        let root = Path::new("/p");
+        // L'état d'une version d'avant Codex : l'accord donné reste celui d'Anthropic seul.
+        let mut state: State = serde_json::from_str(r#"{"atelier_projects":["/p"]}"#).unwrap();
+        assert_eq!(state.atelier_consents(root), [Kind::Claude].into());
+        state.allow_atelier(root, Kind::Codex);
+        state.allow_atelier(root, Kind::Codex);
+        assert_eq!(state.atelier_openai_projects, [root]);
+        assert_eq!(state.atelier_consents(root), Kind::ALL.into());
+        assert!(state.atelier_consents(Path::new("/autre")).is_empty());
+    }
 
     #[test]
     fn state_survives_a_round_trip_and_keeps_recent_projects_bounded() {

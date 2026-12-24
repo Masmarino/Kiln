@@ -242,6 +242,22 @@ fn secrets_of_the_environment_do_not_enter() {
     assert!(self::said(&out).contains("CLE=abc456"));
 }
 
+/// Un raccourci du Microsoft Store n'y démarre pas : `pwsh` en est souvent un, et un agent le prendrait.
+#[test]
+fn every_powershell_it_finds_starts() {
+    let trial = trial();
+    let (ok, said) = ps(
+        &trial,
+        "if ($env:PATH -like '*WindowsApps*') { exit 3 }
+foreach ($p in Get-Command pwsh, powershell -All -CommandType Application -ErrorAction SilentlyContinue) {
+  if ((& $p.Source -NoProfile -Command 'echo la') -ne 'la') { $p.Source; exit 4 }
+}
+exit 0",
+        true,
+    );
+    assert!(ok, "{said}");
+}
+
 #[test]
 fn messages_and_exit_codes_pass_through() {
     let trial = trial();
@@ -484,6 +500,7 @@ fn an_agent_is_piloted_through_the_enclosure() {
                 .unwrap()
                 .to_owned(),
         ],
+        mode: "default".into(),
         ..Agent::default()
     };
     let events = Arc::new(Mutex::new(Vec::new()));

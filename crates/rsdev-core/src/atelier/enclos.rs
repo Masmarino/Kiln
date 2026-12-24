@@ -112,8 +112,6 @@ impl Enclosure {
         for (name, value) in [
             ("HOME", self.home.clone()),
             ("TMPDIR", self.temp.clone()),
-            // Claude Code range sinon les siens dans `/tmp`, partagé avec tout le poste.
-            ("CLAUDE_CODE_TMPDIR", self.temp.clone()),
             ("CARGO_HOME", self.home.join(".cargo")),
         ] {
             all.insert(name.into(), text(&value)?);
@@ -585,13 +583,7 @@ mod tests {
         let (ok, said) = sh(&trial, "/usr/bin/env", true);
         assert!(ok);
         for line in said.lines().filter_map(|l| l.split_once('=')) {
-            let given = [
-                "HOME",
-                "TMPDIR",
-                "CLAUDE_CODE_TMPDIR",
-                "CARGO_HOME",
-                "RUSTUP_HOME",
-            ];
+            let given = ["HOME", "TMPDIR", "CARGO_HOME", "RUSTUP_HOME"];
             let shell = ["PWD", "OLDPWD", "SHLVL", "_", "__CF_USER_TEXT_ENCODING"];
             assert!(
                 KEPT.contains(&line.0) || given.contains(&line.0) || shell.contains(&line.0),
