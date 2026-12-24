@@ -389,6 +389,24 @@ panneau.
 - **Relire** : les fichiers changés, bloc par bloc. *Reprendre* écrit dans le projet, sans commit ni index ; *Refuser* retire
   le changement de la copie. Un seul bloc, un fichier ou tout ; « Annuler le dernier geste » revient en arrière tant que la
   relecture est ouverte et que les fichiers n'ont pas changé depuis. Les versions passent aussi dans l'historique local.
+- **Créer une pull request** depuis la relecture : on coche les blocs à envoyer, on corrige le titre, le texte et le nom de la
+  branche, et Kiln crée la branche, le commit à votre nom et la pull request, avec la CLI `gh`. Rien ne part sans ce clic, et
+  l'agent n'a jamais accès à GitHub.
+  - Vos fichiers, votre index et votre branche en cours ne bougent pas. Le commit part de la branche principale telle qu'elle
+    est sur GitHub : votre travail en cours n'y entre pas, même dans un fichier que l'agent a changé. Kiln liste les fichiers
+    qui diffèrent, au cas où la tâche en dépend.
+  - Si la branche principale a changé au même endroit, rien n'est envoyé. Une branche qui existe déjà n'est jamais écrasée.
+  - Ce qui est envoyé n'est plus à relire. La suite de la tâche s'ajoute à la même pull request tant qu'elle est ouverte.
+    N'envoyez pas un bloc que vous avez déjà repris dans votre dossier : au prochain `git pull`, Git le verrait des deux côtés.
+  - Les crochets de commit du projet (`pre-commit`…) ne sont pas lancés, et Kiln le dit ; `pre-push` l'est. Le commit est signé
+    si `commit.gpgSign` est réglé.
+  - Pas encore possible depuis une copie de dépôt (« fork »).
+- **Partir d'une issue** : dans le panneau GitHub, *Confier à l'agent* remplit le formulaire avec le texte de l'issue. Rien ne
+  part avant *Confier la tâche* : vous le relisez et le corrigez d'abord. La pull request reprend le titre de l'issue et la
+  ferme (`Closes`).
+  - N'importe qui peut écrire une issue. Kiln dit si l'auteur est membre du dépôt, retire ce que GitHub n'affiche pas
+    (commentaires HTML, caractères invisibles) et ne reprend que les commentaires de l'auteur et des membres.
+  - Les images ne sont pas transmises, seulement leur adresse. Au-delà de 20 000 caractères, le texte est coupé.
 - **Renvoyer à l'agent** : *Commenter* un bloc, puis *Renvoyer à l'agent*, qui reprend dans la même copie en se souvenant de
   son travail. On peut aussi lui demander une suite depuis la tâche, ou *Faire corriger* un test qui échoue. Une remarque pas
   encore envoyée est gardée avec la tâche. Une tâche arrêtée, ou coupée par la fermeture de Kiln, se relance de même.

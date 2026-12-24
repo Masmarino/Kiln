@@ -15,7 +15,12 @@ use futures::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Agent, End, Event, Order, Request, Workcopy, controles::Checks, outils::Kind, run};
+use crate::github::issue::Source;
+
+use super::{
+    Agent, End, Event, Order, Request, Workcopy, controles::Checks, outils::Kind,
+    relecture::demande::Pull, run,
+};
 
 const FILE: &str = "tache.json";
 /// Le journal gardé : de quoi comprendre, pas de quoi remplir le disque.
@@ -103,6 +108,12 @@ pub struct Record {
     /// Les adresses permises à cette tâche, en plus de celles du projet.
     #[serde(default)]
     pub hosts: BTreeSet<String>,
+    /// La pull request où ses changements sont partis.
+    #[serde(default)]
+    pub pull: Option<Pull>,
+    /// L'issue d'où elle vient.
+    #[serde(default)]
+    pub issue: Option<Source>,
 }
 
 pub fn now() -> u64 {
@@ -126,6 +137,8 @@ impl Record {
             session: None,
             remarks: Vec::new(),
             hosts: BTreeSet::new(),
+            pull: None,
+            issue: None,
         }
     }
 
@@ -136,6 +149,16 @@ impl Record {
             Some((cut, _)) => format!("{}…", line[..cut].trim_end()),
             None => line.to_owned(),
         }
+    }
+
+    /// La dernière réponse de l'agent : en général, le résumé de ce qu'il a fait.
+    pub fn conclusion(&self) -> &str {
+        (self.journal.iter().rev())
+            .find_map(|line| match line {
+                Line::Said(text) => Some(text.trim()),
+                _ => None,
+            })
+            .unwrap_or_default()
     }
 
     /// Ajoute au journal ; les bouts d'une même réponse se suivent dans une seule ligne.
