@@ -17,6 +17,7 @@ mod import_view;
 mod kube_view;
 mod lsp;
 mod palette;
+mod pull_view;
 mod quality_view;
 mod replace_view;
 mod repositories_view;

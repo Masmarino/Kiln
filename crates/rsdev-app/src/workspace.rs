@@ -43,6 +43,7 @@ use crate::{
     kube_view::{Kube, KubeEvent},
     lsp::Provider,
     palette::{Mode, Palette, PaletteEvent},
+    pull_view::{PullEvent, PullView},
     quality_view::{Quality, QualityEvent},
     replace_view::{Replace, ReplaceEvent},
     repositories_view::{Repositories, RepositoriesEvent},
@@ -813,7 +814,7 @@ pub struct Workspace {
     selections: structure::Selections,
     commit: Option<(Entity<CommitView>, Subscription)>,
     conflicts: Option<(Entity<crate::conflicts::ConflictView>, Subscription)>,
-    review: Option<(Entity<crate::review_view::ReviewView>, Subscription)>,
+    review: Option<(AnyView, Subscription)>,
     /// Fusion, rebase… ouverts et à terminer.
     operation: Option<rsdev_core::merge::Operation>,
     /// La branche visée par la fusion ou le rebase en préparation.
@@ -915,6 +916,7 @@ impl Workspace {
             }),
             cx.subscribe_in(&github, window, |this, _, event, window, cx| match event {
                 GithubEvent::Changed(message) => this.after_git(Ok(message.clone()), window, cx),
+                GithubEvent::Read(pull) => this.show_pull(pull, window, cx),
                 GithubEvent::Hand(brief) => {
                     if this.panel != Some(Panel::Atelier) {
                         this.show_atelier(cx);

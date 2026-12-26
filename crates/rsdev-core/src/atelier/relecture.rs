@@ -20,6 +20,7 @@ use std::{
 use super::{AUTHOR, Workcopy};
 
 pub mod demande;
+pub mod distante;
 
 /// Deux changements séparés par si peu de lignes vides ou d'accolades se lisent ensemble.
 const NEAR: usize = 2;
@@ -70,6 +71,8 @@ pub enum Kind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
     pub path: String,
+    /// Son nom d'avant, s'il a été renommé.
+    pub from: Option<String>,
     pub kind: Kind,
     old: Option<Content>,
     new: Option<Content>,
@@ -135,6 +138,23 @@ impl Block {
     }
 }
 
+impl Shown {
+    /// Le texte à montrer : un caractère invisible, ou qui changerait l'ordre de lecture, y est écrit par son code.
+    pub fn readable(&self) -> String {
+        let mut text = String::new();
+        for c in self.text.chars() {
+            match c {
+                '\t' => text.push_str("    "),
+                _ if crate::github::issue::unseen(c) => {
+                    text.push_str(&format!("⟨{:04X}⟩", u32::from(c)));
+                }
+                _ => text.push(c),
+            }
+        }
+        text
+    }
+}
+
 impl Change {
     pub fn counts(&self) -> (usize, usize) {
         let count = |mark| {
@@ -148,6 +168,17 @@ impl Change {
     /// Le fichier devient exécutable : à ne pas laisser passer sans le voir.
     pub fn becomes_executable(&self) -> bool {
         self.new.as_ref().is_some_and(|n| n.exec) && !self.old.as_ref().is_some_and(|o| o.exec)
+    }
+
+    /// Des lignes ajoutées contiennent des caractères qu'on ne voit pas, ou qui changent l'ordre de lecture.
+    pub fn hides_characters(&self) -> bool {
+        (self.blocks.iter().flat_map(|b| &b.lines))
+            .filter(|l| l.mark == Mark::Added)
+            .any(|l| {
+                // Une marque d'encodage en tête de fichier est banale.
+                let text = l.text.strip_prefix('\u{feff}').filter(|_| l.number == 1);
+                (text.unwrap_or(&l.text).chars()).any(crate::github::issue::unseen)
+            })
     }
 
     /// Le fichier avec seulement les blocs que `keep` garde.
@@ -278,6 +309,25 @@ fn blocks(old: &[u8], new: &[u8]) -> Vec<Block> {
         .collect()
 }
 
+/// Un fichier de texte changé, pour les tests d'ailleurs.
+#[cfg(test)]
+pub(crate) fn sample(path: &str, old: &str, new: &str) -> Change {
+    let content = |text: &str| {
+        Some(Content {
+            data: text.into(),
+            exec: false,
+        })
+    };
+    Change {
+        path: path.into(),
+        from: None,
+        kind: Kind::Modified,
+        old: content(old),
+        new: content(new),
+        blocks: blocks(old.as_bytes(), new.as_bytes()),
+    }
+}
+
 /// Le chemin réel de `path` dans `root`. Refuse tout ce qui en sortirait : un dossier du projet peut être un lien.
 fn inside(root: &Path, path: &str) -> Result<PathBuf, String> {
     let refused = || format!("{path} : chemin refusé");
@@ -381,6 +431,73 @@ fn restore(root: &Path, files: &[Written]) {
     for file in files {
         write(root, &file.path, file.before.as_ref()).ok();
     }
+}
+
+/// Le mode et l'objet d'un fichier.
+type Entry = (String, String);
+
+/// Les changements que décrit la réponse de `git diff --raw -z --no-abbrev`.
+fn compare(
+    raw: &[u8],
+    blobs: impl Fn(&[&str]) -> Result<HashMap<String, Vec<u8>>, String>,
+) -> Result<Vec<Change>, String> {
+    let raw = String::from_utf8_lossy(raw);
+    let mut parts = raw.split('\0');
+    let mut found: Vec<(String, Option<String>, [Entry; 2])> = Vec::new();
+    while let (Some(info), Some(path)) = (parts.next(), parts.next()) {
+        let fields: Vec<&str> = info.trim_start_matches(':').split(' ').collect();
+        let [old_mode, new_mode, old, new, status, ..] = fields[..] else {
+            return Err("réponse de Git illisible".into());
+        };
+        // Un renommage donne l'ancien nom, puis le nouveau.
+        let (path, from) = if status.starts_with('R') {
+            (parts.next().unwrap_or(path), Some(path.to_owned()))
+        } else {
+            (path, None)
+        };
+        found.push((
+            path.to_owned(),
+            from,
+            [(old_mode, old), (new_mode, new)].map(|(m, o)| (m.to_owned(), o.to_owned())),
+        ));
+    }
+    let wanted: Vec<&str> = (found.iter().flat_map(|(_, _, sides)| sides))
+        .filter(|(mode, _)| mode.starts_with("100"))
+        .map(|(_, id)| id.as_str())
+        .collect();
+    let blobs = blobs(&wanted)?;
+    Ok(found
+        .into_iter()
+        .map(|(path, from, sides)| {
+            let odd = (sides.iter()).any(|(mode, _)| mode != "000000" && !mode.starts_with("100"));
+            let [old, new] = sides.map(|(mode, id)| {
+                blobs.get(&id).map(|data| Content {
+                    data: data.clone(),
+                    exec: mode == "100755",
+                })
+            });
+            let kind = match (&old, &new) {
+                _ if odd => Kind::Unsupported,
+                (None, _) => Kind::New,
+                (_, None) => Kind::Deleted,
+                _ => Kind::Modified,
+            };
+            let blocks = if !odd && is_text(&old) && is_text(&new) {
+                let data = |c: &Option<Content>| c.as_ref().map_or(Vec::new(), |c| c.data.clone());
+                blocks(&data(&old), &data(&new))
+            } else {
+                Vec::new()
+            };
+            Change {
+                path,
+                from,
+                kind,
+                old,
+                new,
+                blocks,
+            }
+        })
+        .collect())
 }
 
 /// La réponse de `git cat-file --batch`.
@@ -540,57 +657,7 @@ impl Workcopy {
             "-z",
             state,
         ])?;
-        let raw = String::from_utf8_lossy(&raw);
-        let mut parts = raw.split('\0');
-        let mut found: Vec<(String, [(String, String); 2])> = Vec::new();
-        while let (Some(info), Some(path)) = (parts.next(), parts.next()) {
-            let fields: Vec<&str> = info.trim_start_matches(':').split(' ').collect();
-            let [old_mode, new_mode, old, new, ..] = fields[..] else {
-                return Err("réponse de Git illisible".into());
-            };
-            found.push((
-                path.to_owned(),
-                [(old_mode, old), (new_mode, new)].map(|(m, o)| (m.to_owned(), o.to_owned())),
-            ));
-        }
-        let wanted: Vec<&str> = (found.iter().flat_map(|(_, sides)| sides))
-            .filter(|(mode, _)| mode.starts_with("100"))
-            .map(|(_, id)| id.as_str())
-            .collect();
-        let blobs = self.blobs(&wanted)?;
-        Ok(found
-            .into_iter()
-            .map(|(path, sides)| {
-                let odd =
-                    (sides.iter()).any(|(mode, _)| mode != "000000" && !mode.starts_with("100"));
-                let [old, new] = sides.map(|(mode, id)| {
-                    blobs.get(&id).map(|data| Content {
-                        data: data.clone(),
-                        exec: mode == "100755",
-                    })
-                });
-                let kind = match (&old, &new) {
-                    _ if odd => Kind::Unsupported,
-                    (None, _) => Kind::New,
-                    (_, None) => Kind::Deleted,
-                    _ => Kind::Modified,
-                };
-                let blocks = if !odd && is_text(&old) && is_text(&new) {
-                    let data =
-                        |c: &Option<Content>| c.as_ref().map_or(Vec::new(), |c| c.data.clone());
-                    blocks(&data(&old), &data(&new))
-                } else {
-                    Vec::new()
-                };
-                Change {
-                    path,
-                    kind,
-                    old,
-                    new,
-                    blocks,
-                }
-            })
-            .collect())
+        compare(&raw, |ids| self.blobs(ids))
     }
 
     /// Des contenus du suivi, en un seul appel.

@@ -7,6 +7,7 @@ use std::{path::Path, process::Stdio};
 
 use serde_json::Value;
 
+pub mod avis;
 pub mod issue;
 
 /// Où en sont les vérifications (CI) d'une pull request.
@@ -166,11 +167,28 @@ fn run(dir: &Path, args: &[&str]) -> Result<String, String> {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
     let error = String::from_utf8_lossy(&output.stderr);
-    let first = error
-        .lines()
+    Err(explain(&error))
+}
+
+/// La première ligne utile de `gh`, en français quand c'est la connexion qui manque.
+fn explain(error: &str) -> String {
+    let first = (error.lines())
         .find(|l| !l.trim().is_empty())
-        .unwrap_or("échec de gh");
-    Err(first.trim().to_owned())
+        .unwrap_or("échec de gh")
+        .trim();
+    let says = |words: &[&str]| words.iter().any(|w| error.contains(w));
+    if says(&["HTTP 401", "gh auth login"]) {
+        "GitHub refuse la connexion : lancez « gh auth login » dans un terminal".into()
+    } else if says(&[
+        "dial tcp",
+        "error connecting to",
+        "no such host",
+        "i/o timeout",
+    ]) {
+        "GitHub ne répond pas : vérifiez la connexion à Internet".into()
+    } else {
+        first.to_owned()
+    }
 }
 
 const PULL_FIELDS: &str =
@@ -395,6 +413,20 @@ mod tests {
         .unwrap();
         assert_eq!((fork.public, fork.parent.as_deref()), (false, Some("c/b")));
         assert!(parse_place(r#"{"nameWithOwner": "a/b", "visibility": "PUBLIC", "defaultBranchRef": {"name": ""}}"#).is_none());
+    }
+
+    #[test]
+    fn connection_errors_are_explained() {
+        assert!(explain("gh: Bad credentials (HTTP 401)").contains("gh auth login"));
+        assert!(
+            explain("\nPost \"x\": proxyconnect tcp: dial tcp 1.1.1.1:9: refused")
+                .contains("Internet")
+        );
+        assert_eq!(
+            explain("\n gh: Not Found (HTTP 404)\n"),
+            "gh: Not Found (HTTP 404)"
+        );
+        assert_eq!(explain(""), "échec de gh");
     }
 
     #[test]

@@ -21,6 +21,8 @@ use crate::{
 pub enum GithubEvent {
     /// La branche ou l'historique a changé (bascule, fusion) : le projet doit se relire.
     Changed(String),
+    /// Une pull request à relire.
+    Read(Box<Pull>),
     /// Une issue à confier à l'agent.
     Hand(Box<Brief>),
 }
@@ -207,7 +209,7 @@ impl Github {
     }
 
     fn pull_row(&self, ix: usize, pull: &Pull, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let number = pull.number;
+        let (number, read) = (pull.number, pull.clone());
         let url = pull.url.clone();
         let confirming = self.confirming == Some(number);
         let (review, review_color) = match pull.review {
@@ -292,6 +294,17 @@ impl Github {
             .child(
                 h_flex()
                     .gap_1()
+                    .child(
+                        Button::new(("read-pull", ix))
+                            .icon(icon("eye"))
+                            .label("Relire")
+                            .tooltip("Lire ses changements et donner votre avis, sans changer de branche")
+                            .outline()
+                            .xsmall()
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(GithubEvent::Read(Box::new(read.clone())))
+                            })),
+                    )
                     .child(
                         Button::new(("checkout", ix))
                             .icon(icon("git-branch"))
