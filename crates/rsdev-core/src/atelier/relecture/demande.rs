@@ -57,7 +57,7 @@ pub enum Outcome {
 }
 
 /// Le projet, son dépôt, et de quoi travailler à côté de son index.
-struct Aside<'a> {
+pub(super) struct Aside<'a> {
     root: &'a Path,
     index: Option<PathBuf>,
     /// Le dossier que Git prend pour celui du projet.
@@ -65,7 +65,7 @@ struct Aside<'a> {
 }
 
 impl<'a> Aside<'a> {
-    fn new(root: &'a Path) -> Self {
+    pub(super) fn new(root: &'a Path) -> Self {
         Self {
             root,
             index: None,
@@ -73,7 +73,7 @@ impl<'a> Aside<'a> {
         }
     }
 
-    fn run(&self, args: &[&str], input: Option<Vec<u8>>) -> Result<Vec<u8>, String> {
+    pub(super) fn run(&self, args: &[&str], input: Option<Vec<u8>>) -> Result<Vec<u8>, String> {
         let mut command = crate::trust::git(self.root);
         command
             .current_dir(self.tree.as_ref().map_or(self.root, |(_, tree)| tree))
@@ -119,7 +119,7 @@ impl<'a> Aside<'a> {
         }
     }
 
-    fn text(&self, args: &[&str]) -> Result<String, String> {
+    pub(super) fn text(&self, args: &[&str]) -> Result<String, String> {
         (self.run(args, None)).map(|out| String::from_utf8_lossy(&out).trim().to_owned())
     }
 
@@ -158,7 +158,7 @@ impl<'a> Aside<'a> {
 }
 
 /// Le dépôt distant du projet : `origin`, sinon le seul qu'il ait.
-fn remote(git: &Aside) -> Result<String, String> {
+pub(super) fn remote(git: &Aside) -> Result<String, String> {
     let list = git.text(&["remote"])?;
     let names: Vec<&str> = list.lines().collect();
     match names[..] {

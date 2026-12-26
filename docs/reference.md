@@ -712,6 +712,17 @@ interrogé. Les méta-schémas `json-schema.org` sont ignorés. Suit le
   clic confirme) et en créer une depuis la branche courante, avec un titre ou celui des commits, en brouillon si on
   veut. Rien n'est envoyé sans clic ; essayé à l'écran avec un faux `gh`, la création et la fusion n'ont pas été
   essayées sur un vrai dépôt.
+- **Relire une pull request** (*Relire*, dans le panneau GitHub) : ses fichiers, ses lignes et ses discussions, sans changer de
+  branche. Rien n'est écrit dans vos fichiers et rien de son code ne se lance ; ses commits sont seulement téléchargés dans le
+  dépôt, sans branche.
+  - Un clic sur une ligne la commente. *Répondre* continue une discussion. Tout attend dans *Mon avis*, gardé sur cette machine
+    même si Kiln se ferme, et part en une fois : commenter, approuver ou demander des changements. En cas d'échec, rien n'est
+    publié.
+  - Si la pull request a changé depuis la lecture, l'envoi est refusé : on n'approuve pas un code qu'on n'a pas vu. Après
+    *Actualiser*, les commentaires suivent leur ligne ; ceux dont la ligne a disparu rejoignent le texte de l'avis.
+  - Les caractères invisibles, ou qui changent l'ordre de lecture du code, sont écrits par leur numéro et signalés.
+  - GitHub ne permet pas d'approuver sa propre pull request. Kiln montre au plus 100 discussions et le dit. Le texte s'affiche
+    sans mise en forme ni images. Marquer une discussion comme réglée se fait sur GitHub.
 - Les refactorings du serveur de langage qui créent ou renomment des fichiers (extraire un module) sont appliqués ;
   rien ne sort du projet et aucun fichier existant n'est écrasé.
 

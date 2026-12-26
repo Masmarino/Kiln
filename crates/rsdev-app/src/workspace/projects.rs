@@ -435,7 +435,48 @@ impl Workspace {
             }
         });
         self.commit = None;
-        self.review = Some((view, subscription));
+        self.review = Some((view.into(), subscription));
+        cx.notify();
+    }
+
+    /// Relit une pull request à la place de l'éditeur. La branche et les fichiers ne bougent pas.
+    pub(super) fn show_pull(
+        &mut self,
+        pull: &rsdev_core::github::Pull,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let (url, number) = (pull.url.clone(), pull.number);
+        let view = cx.new(|cx| {
+            let mut view = PullView::new(root, url, number, window, cx);
+            view.load(window, cx);
+            view
+        });
+        let subscription =
+            cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
+                PullEvent::Sent(number) => {
+                    this.report(
+                        format!("Votre avis sur la pull request #{number} est envoyé"),
+                        cx,
+                    );
+                    let root = this.root.clone();
+                    this.github.update(cx, |view, cx| view.refresh(root, cx));
+                }
+                PullEvent::Failed(error) => {
+                    let line = error.lines().next().unwrap_or_default();
+                    this.report(format!("Avis : {line}"), cx);
+                }
+                PullEvent::Close => {
+                    this.review = None;
+                    this.focus_editor(window, cx);
+                    cx.notify();
+                }
+            });
+        self.commit = None;
+        self.review = Some((view.into(), subscription));
         cx.notify();
     }
 

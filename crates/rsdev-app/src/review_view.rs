@@ -14,21 +14,19 @@ use gpui_kit::*;
 use rsdev_core::atelier::{
     Workcopy,
     relecture::{
-        Change, Kind, Mark, Taken, Undo, Written,
+        Change, Kind, Taken, Undo, Written,
         demande::{Job, Pull},
     },
     taches::{Record, Remark},
 };
 use rsdev_core::github::issue::Source;
 
-use crate::{
-    appearance::{MONO, file_badge, icon},
-    widgets::{empty_state, lit},
-};
+use crate::{appearance::icon, widgets::empty_state};
 
 mod demande;
+pub mod lignes;
 
-const ROW: f32 = 24.;
+use lignes::{ROW, Row};
 
 /// Des changements visés, tels qu'ils étaient affichés au moment du clic.
 #[derive(Debug, Clone)]
@@ -55,13 +53,6 @@ pub enum ReviewEvent {
     Publish(Box<Job>),
     Failed(String),
     Close,
-}
-
-/// Une ligne de la liste.
-#[derive(Clone, Copy)]
-enum Row {
-    Head(usize),
-    Line(usize, usize),
 }
 
 /// Ce que le projet n'a pas laissé passer.
@@ -172,22 +163,10 @@ impl ReviewView {
             self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         }
         self.selected = ix;
-        self.rows.clear();
-        let Some(change) = self.changes.as_ref().and_then(|c| c.get(ix)) else {
-            return;
-        };
-        let mut longest = 0;
-        self.widest = 0;
-        for (block, content) in change.blocks.iter().enumerate() {
-            self.rows.push(Row::Head(block));
-            for (line, shown) in content.lines.iter().enumerate() {
-                let length = shown.text.chars().count();
-                if length > longest {
-                    (longest, self.widest) = (length, self.rows.len());
-                }
-                self.rows.push(Row::Line(block, line));
-            }
-        }
+        (self.rows, self.widest) = (self.changes.as_ref())
+            .and_then(|c| c.get(ix))
+            .map(lignes::rows)
+            .unwrap_or_default();
     }
 
     fn current(&self) -> Option<&Change> {
@@ -545,71 +524,15 @@ impl ReviewView {
             .flatten()
             .enumerate()
             .map(|(ix, change)| {
-                let (dir, name) = change.path.rsplit_once('/').unwrap_or(("", &change.path));
-                let (added, removed) = change.counts();
                 let clash = self.clashes.iter().any(|c| c.path == change.path);
-                let state = match change.kind {
-                    Kind::New => "Nouveau",
-                    Kind::Deleted => "Supprimé",
-                    Kind::Unsupported => "Lien",
-                    Kind::Modified => "",
-                };
-                h_flex()
-                    .id(("review-file", ix))
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(change.path.clone()))
-                    .flex_shrink_0()
-                    .px_2()
-                    .h(px(32.))
-                    .gap_2()
-                    .rounded(px(7.))
-                    .cursor_pointer()
-                    .text_sm()
-                    .when(ix == self.selected, |d| d.bg(lit(cx)))
-                    .when(ix != self.selected, |d| {
-                        d.hover(|d| d.bg(cx.theme().accent))
-                    })
-                    .child(file_badge(name, cx))
-                    .child(div().flex_shrink_0().child(name.to_owned()))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(dir.to_owned()),
-                    )
-                    .when(clash, |d| {
-                        d.child(icon("circle-alert").small().text_color(cx.theme().warning))
-                    })
-                    .child(
-                        h_flex()
-                            .flex_shrink_0()
-                            .gap_1()
-                            .text_xs()
-                            .when(!state.is_empty(), |d| {
-                                d.child(div().text_color(cx.theme().muted_foreground).child(state))
-                            })
-                            .when(added > 0, |d| {
-                                d.child(
-                                    div()
-                                        .text_color(cx.theme().success)
-                                        .child(format!("+{added}")),
-                                )
-                            })
-                            .when(removed > 0, |d| {
-                                d.child(
-                                    div()
-                                        .text_color(cx.theme().danger)
-                                        .child(format!("−{removed}")),
-                                )
-                            }),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                let sign =
+                    clash.then(|| icon("circle-alert").small().text_color(cx.theme().warning));
+                lignes::file(ix, change, ix == self.selected, sign, cx).on_click(cx.listener(
+                    move |this, _, _, cx| {
                         this.select(ix);
                         cx.notify();
-                    }))
+                    },
+                ))
             });
         v_flex()
             .id("review-files")
@@ -685,37 +608,7 @@ impl ReviewView {
                 )
                 .into_any_element();
         };
-        let (sign, color) = match line.mark {
-            Mark::Same => (" ", None),
-            Mark::Added => ("+", Some(cx.theme().success)),
-            Mark::Removed => ("−", Some(cx.theme().danger)),
-        };
-        h_flex()
-            .h(px(ROW))
-            .min_w_full()
-            .font_family(MONO)
-            .text_sm()
-            .whitespace_nowrap()
-            .when_some(color, |d, color| d.bg(color.opacity(0.12)))
-            .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .w(px(56.))
-                    .justify_end()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(line.number.to_string()),
-            )
-            .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .w(px(28.))
-                    .justify_center()
-                    .text_color(color.unwrap_or(cx.theme().muted_foreground))
-                    .child(sign),
-            )
-            .child(div().pr_4().child(line.text.replace('\t', "    ")))
-            .into_any_element()
+        lignes::line(line, cx).into_any_element()
     }
 
     fn render_clash(&self, change: &Change, cx: &mut Context<Self>) -> Option<Div> {
