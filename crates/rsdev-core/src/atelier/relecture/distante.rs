@@ -56,6 +56,32 @@ fn blobs(git: &Aside, ids: &[&str]) -> Result<HashMap<String, Vec<u8>>, String> 
     Ok(found)
 }
 
+fn is_commit(id: &str) -> bool {
+    id.len() >= 40 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Va chercher ces commits de `repository`, sans leur donner de nom dans le projet.
+fn fetch(git: &Aside, repository: &str, commits: &[&str]) -> Result<(), String> {
+    if !commits.iter().all(|id| is_commit(id)) {
+        return Err("GitHub a donné un commit illisible".into());
+    }
+    let from = source(git, repository)?;
+    let mut fetch = vec!["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"];
+    fetch.extend(["--no-recurse-submodules", "--", &from]);
+    fetch.extend(commits);
+    git.run(&fetch, None).map(drop)
+}
+
+/// S'assure que le projet a ce commit. Git efface un jour ceux qui n'ont pas de nom.
+pub fn obtain(root: &Path, repository: &str, commit: &str) -> Result<(), String> {
+    let git = Aside::new(root);
+    let known = format!("{commit}^{{commit}}");
+    if is_commit(commit) && git.run(&["cat-file", "-e", &known], None).is_ok() {
+        return Ok(());
+    }
+    fetch(&git, repository, &[commit])
+}
+
 /// Ce que `head` change depuis qu'il a quitté `base`, comme GitHub le montre. Les deux sont des commits de `repository`.
 pub fn changes(
     root: &Path,
@@ -63,17 +89,8 @@ pub fn changes(
     base: &str,
     head: &str,
 ) -> Result<Vec<Change>, String> {
-    if ![base, head]
-        .iter()
-        .all(|id| id.len() >= 40 && id.bytes().all(|b| b.is_ascii_hexdigit()))
-    {
-        return Err("GitHub a donné un commit illisible".into());
-    }
     let git = Aside::new(root);
-    let from = source(&git, repository)?;
-    let mut fetch = vec!["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"];
-    fetch.extend(["--no-recurse-submodules", "--", &from, base, head]);
-    git.run(&fetch, None)?;
+    fetch(&git, repository, &[base, head])?;
     let start = git.text(&["merge-base", base, head]).map_err(|_| {
         "le début de cette pull request manque dans votre copie du dépôt : lancez « git fetch --unshallow »"
             .to_owned()

@@ -10,6 +10,7 @@ use gpui_kit::component::{
     input::{Input, InputState, Textarea, TextareaState},
     v_flex,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rsdev_core::atelier::relecture::{
     Change, Kind,
@@ -81,8 +82,11 @@ impl ReviewView {
         let (title, body) = match &half {
             Some(pull) => (pull.title.clone(), pull.body.clone()),
             None => {
-                let title = (self.issue.as_ref())
-                    .map_or_else(|| self.title.clone(), |issue| issue.title.clone());
+                let title = match (&self.issue, self.fixing) {
+                    (Some(issue), _) => issue.title.clone(),
+                    (None, Some(number)) => format!("Corrections pour #{number}"),
+                    (None, None) => self.title.clone(),
+                };
                 // La première pull request ferme l'issue ; un commit de plus n'a pas à le redire.
                 let closing = (self.issue.as_ref())
                     .filter(|_| self.pull.is_none())
@@ -138,12 +142,13 @@ impl ReviewView {
     /// Demande à GitHub où irait la pull request.
     fn ask(&mut self, cx: &mut Context<Self>) {
         let (root, before) = (self.root.clone(), self.pull.clone());
+        let fixing = self.fixing.is_some();
         let Some(proposal) = &mut self.proposal else {
             return;
         };
         proposal.error = None;
         let asked = proposal.title.entity_id();
-        let ready = cx.background_spawn(async move { prepare(&root, before.as_ref()) });
+        let ready = cx.background_spawn(async move { prepare(&root, before.as_ref(), fixing) });
         cx.spawn(async move |this, cx| {
             let ready = ready.await;
             this.update(cx, |this, cx| {
@@ -274,7 +279,14 @@ impl ReviewView {
                     Button::new("review-pull")
                         .label(label)
                         .small()
-                        .outline()
+                        .map(|button| {
+                            // Le seul endroit où peuvent aller des corrections.
+                            if self.fixing.is_some() {
+                                button.primary()
+                            } else {
+                                button.outline()
+                            }
+                        })
                         .disabled(self.working)
                         .on_click(cx.listener(|this, _, window, cx| this.propose(window, cx)))
                 })),
@@ -398,9 +410,11 @@ impl ReviewView {
                     n => format!("{n} fichiers"),
                 };
                 let seen = if ready.public { "public" } else { "privé" };
+                // La branche où arrive le commit : celle de la pull request, ou celle qu'elle vise.
+                let branch = open.map_or(&ready.base, |pull| &pull.branch);
                 format!(
-                    "{files} vers {}, dépôt {seen}, branche {}",
-                    ready.repository, ready.base
+                    "{files} vers {}, dépôt {seen}, branche {branch}",
+                    ready.repository
                 )
             }
         };
@@ -431,15 +445,12 @@ impl ReviewView {
                 .children(warnings.into_iter().map(|text| warn(text, cx)))
                 .child(label(if added { "Message du commit" } else { "Titre" }))
                 .child(Input::new(&proposal.title).small())
-                .children(match open {
-                    Some(open) => Some(note(format!("Branche {}", open.branch), cx)),
-                    None => Some(
-                        v_flex()
-                            .gap_2()
-                            .child(label("Branche à créer"))
-                            .child(Input::new(&proposal.branch).small()),
-                    ),
-                })
+                .children(open.is_none().then(|| {
+                    v_flex()
+                        .gap_2()
+                        .child(label("Branche à créer"))
+                        .child(Input::new(&proposal.branch).small())
+                }))
                 .child(label(if added { "Détail" } else { "Texte" }))
                 .child(Textarea::new(&proposal.body).aria_label("Texte de la pull request"))
                 .children((!added).then(|| {

@@ -8,6 +8,7 @@ use std::{path::Path, process::Stdio};
 use serde_json::Value;
 
 pub mod avis;
+pub mod corriger;
 pub mod issue;
 
 /// Où en sont les vérifications (CI) d'une pull request.
@@ -287,11 +288,11 @@ pub fn place(dir: &Path, url: &str) -> Result<Place, String> {
     parse_place(&out).ok_or_else(|| "ce dépôt GitHub n'a pas encore de branche".into())
 }
 
-/// La pull request est encore ouverte.
-pub fn is_open(dir: &Path, url: &str) -> Result<bool, String> {
+/// Où en est une pull request : `OPEN`, `MERGED` ou `CLOSED`.
+pub fn state(dir: &Path, url: &str) -> Result<String, String> {
     let out = run(dir, &["pr", "view", "--json", "state", "--", url])?;
     let item: Value = serde_json::from_str(&out).map_err(|e| e.to_string())?;
-    Ok(item["state"] == "OPEN")
+    Ok(text(&item, "state"))
 }
 
 /// Ouvre une pull request pour une branche déjà envoyée, quelle que soit la branche en cours. Renvoie son adresse.

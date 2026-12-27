@@ -215,6 +215,15 @@ impl Workcopy {
 
     /// Copie le projet `root` dans `place`, qui ne doit pas exister.
     pub fn create(root: &Path, place: &Path) -> Result<Self, String> {
+        Self::make(root, place, None)
+    }
+
+    /// Copie dans `place` le code de `commit`, que le dépôt du projet contient. Le travail en cours n'y entre pas.
+    pub fn create_at(root: &Path, place: &Path, commit: &str) -> Result<Self, String> {
+        Self::make(root, place, Some(commit))
+    }
+
+    fn make(root: &Path, place: &Path, commit: Option<&str>) -> Result<Self, String> {
         if place.symlink_metadata().is_ok() {
             return Err(format!("{} existe déjà", place.display()));
         }
@@ -225,7 +234,7 @@ impl Workcopy {
             dir: place.join("copie"),
             place,
         };
-        match copy.fill(root) {
+        match copy.fill(root, commit) {
             Ok(()) => Ok(copy),
             Err(error) => {
                 fs::remove_dir_all(&copy.place).ok();
@@ -234,7 +243,50 @@ impl Workcopy {
         }
     }
 
-    fn fill(&self, root: &Path) -> Result<(), String> {
+    /// Les fichiers de ce commit, tels que Git les écrirait ici. Ni crochet, ni sous-module, ni téléchargement.
+    fn check_out(&self, root: &Path, commit: &str) -> Result<(), String> {
+        let known = format!("{commit}^{{commit}}");
+        if git(&self.dir, &["cat-file", "-e", &known], None).is_err() {
+            // Un dépôt incomplet n'est pas recopié en entier : il manque ce qui n'a pas de nom.
+            let args = [
+                "fetch",
+                "--quiet",
+                "--no-tags",
+                "--update-shallow",
+                "--upload-pack=git -c uploadpack.allowAnySHA1InWant=true upload-pack",
+                "--",
+                &root.to_string_lossy(),
+                commit,
+            ];
+            git(&self.dir, &args, None)?;
+        }
+        // Les fins de ligne du projet, qui a pu les régler pour lui seul : sinon le commit changerait toutes les lignes.
+        for key in ["core.autocrlf", "core.eol"] {
+            if let Ok(value) = git(root, &["config", "--get", key], None) {
+                let value = String::from_utf8_lossy(&value);
+                git(&self.dir, &["config", key, value.trim()], None)?;
+            }
+        }
+        // Les fichiers gérés par Git LFS restent des renvois : l'agent n'a pas accès au dépôt distant.
+        let args = [
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "filter.lfs.smudge=",
+            "-c",
+            "filter.lfs.process=",
+            "-c",
+            "filter.lfs.required=false",
+            "checkout",
+            "--quiet",
+            "--force",
+            "--detach",
+            commit,
+        ];
+        git(&self.dir, &args, None).map(drop)
+    }
+
+    fn fill(&self, root: &Path, commit: Option<&str>) -> Result<(), String> {
         let (from, to) = (root.to_string_lossy(), self.dir.to_string_lossy());
         // `--no-hardlinks` : les objets sont recopiés, pas partagés.
         git(
@@ -252,18 +304,32 @@ impl Workcopy {
         )?;
         // Sans dépôt d'origine, un `git push` de l'agent n'atteint pas le projet.
         git(&self.dir, &["remote", "remove", "origin"], None)?;
+        // Le dossier d'où viennent les fichiers : le projet, ou la copie elle-même quand Git les y a écrits.
+        let origin = if let Some(commit) = commit {
+            self.check_out(root, commit)?;
+            &self.dir
+        } else {
+            root
+        };
         let list = |args: &[&str]| {
-            let out = git(root, &[&["ls-files", "-z"], args].concat(), None)?;
+            let out = git(origin, &[&["ls-files", "-z"], args].concat(), None)?;
             let names = String::from_utf8_lossy(&out).into_owned();
             let names = names.split('\0').filter(|n| !n.is_empty());
             Ok::<_, String>(names.map(str::to_owned).collect::<Vec<_>>())
         };
         // Les fichiers tels qu'ils sont, et non tirés de Git : il convertit les fins de ligne et passe des filtres, et la
         // reprise verrait alors des désaccords partout.
-        for (names, tracked) in [
-            (list(&["--cached"])?, true),
-            (list(&["--others", "--exclude-standard"])?, false),
-        ] {
+        let files = if commit.is_some() {
+            Vec::new()
+        } else {
+            vec![
+                (list(&["--cached"])?, true),
+                (list(&["--others", "--exclude-standard"])?, false),
+            ]
+        };
+        // Avant les commits de la copie, qui changent son index.
+        let forced = list(&["--cached", "--ignored", "--exclude-standard"])?;
+        for (names, tracked) in files {
             for name in names {
                 copy(&root.join(&name), &self.dir.join(&name), tracked)
                     .map_err(|e| format!("{name} : {e}"))?;
@@ -283,7 +349,6 @@ impl Workcopy {
             .map_err(|e| e.to_string())?;
         self.track(&["add", "--all"])?;
         // Suivis par le projet bien qu'ignorés : `add` les passerait, et leurs changements ne se verraient pas.
-        let forced = list(&["--cached", "--ignored", "--exclude-standard"])?;
         let forced: Vec<String> = (forced.into_iter())
             .filter(|name| self.dir.join(name).symlink_metadata().is_ok())
             .collect();

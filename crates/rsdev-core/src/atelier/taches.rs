@@ -15,11 +15,14 @@ use futures::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::github::issue::Source;
+use crate::github::{corriger::fenced, issue::Source};
 
 use super::{
-    Agent, End, Event, Order, Request, Workcopy, controles::Checks, outils::Kind,
-    relecture::demande::Pull, run,
+    Agent, End, Event, Order, Request, Workcopy,
+    controles::Checks,
+    outils::Kind,
+    relecture::{demande::Pull, distante},
+    run,
 };
 
 const FILE: &str = "tache.json";
@@ -69,18 +72,23 @@ pub fn letter(remarks: &[Remark]) -> String {
         if remark.code.lines().count() > LINES {
             code.push("…");
         }
-        // Une barrière plus longue que celles du code cité, qui ne peut donc pas la fermer.
-        let longest = (remark.code.split(|c| c != '`').map(str::len)).max();
-        let fence = "`".repeat(longest.unwrap_or(0).max(2) + 1);
         out.push_str(&format!(
-            "\n## {}, ligne {}\n\n{fence}diff\n{}\n{fence}\n\n{}\n",
+            "\n## {}, ligne {}\n\n{}\n\n{}\n",
             remark.path,
             remark.line,
-            code.join("\n"),
+            fenced("diff", &code.join("\n")),
             remark.text.trim()
         ));
     }
     out
+}
+
+/// La pull request à corriger, dont la tâche reprend le code au lieu de celui du projet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Start {
+    pub number: u32,
+    /// Son dernier commit quand la tâche a été préparée.
+    pub commit: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,6 +122,9 @@ pub struct Record {
     /// L'issue d'où elle vient.
     #[serde(default)]
     pub issue: Option<Source>,
+    /// La pull request qu'elle corrige : ses changements partent dans `pull`, pas dans le projet.
+    #[serde(default)]
+    pub from: Option<Start>,
 }
 
 pub fn now() -> u64 {
@@ -139,6 +150,7 @@ impl Record {
             hosts: BTreeSet::new(),
             pull: None,
             issue: None,
+            from: None,
         }
     }
 
@@ -292,6 +304,10 @@ pub fn start(record: &Record, store: &Path, agent: Agent, next: Option<&str>) ->
     let (stop, stopped) = oneshot::channel::<()>();
     let (project, place) = (record.project.clone(), record.place(store));
     let again = next.is_some();
+    let from = (record.from.clone()).map(|start| {
+        let repository = record.pull.as_ref().map(|pull| pull.repository.clone());
+        (repository.unwrap_or_default(), start.commit)
+    });
     let order = match next {
         None => Order {
             text: record.prompt.clone(),
@@ -314,6 +330,9 @@ pub fn start(record: &Record, store: &Path, agent: Agent, next: Option<&str>) ->
         let busy = Busy::wait(&place);
         let copy = if again {
             Workcopy::open(&place).ok_or_else(|| "la copie de cette tâche n'existe plus".into())
+        } else if let Some((repository, commit)) = from {
+            distante::obtain(&project, &repository, &commit)
+                .and_then(|()| Workcopy::create_at(&project, &place, &commit))
         } else {
             Workcopy::create(&project, &place)
         };

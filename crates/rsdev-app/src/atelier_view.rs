@@ -23,7 +23,7 @@ use rsdev_core::atelier::{
     outils::{self, Kind, Missing},
     taches::{self, Line, Record, Remark, Signal, State},
 };
-use rsdev_core::github::issue::Brief;
+use rsdev_core::github::issue::{Brief, Origin};
 
 use crate::{
     appearance::{MONO, file_badge, icon},
@@ -111,8 +111,10 @@ pub struct Atelier {
     selected: Option<String>,
     /// La suppression demandée une première fois.
     confirming: Option<String>,
+    /// La tâche dont la demande, longue, est montrée en entier.
+    whole: Option<String>,
     prompt: Entity<TextareaState>,
-    /// L'issue dont la demande est tirée.
+    /// Ce que GitHub a donné pour la demande.
     brief: Option<Brief>,
     /// La suite à demander à l'agent de la tâche montrée.
     next: Entity<TextareaState>,
@@ -267,6 +269,7 @@ impl Atelier {
             unfolded: None,
             selected: None,
             confirming: None,
+            whole: None,
             prompt,
             brief: None,
             next,
@@ -289,9 +292,9 @@ impl Atelier {
         })
     }
 
-    /// Prépare une tâche à partir d'une issue. Rien ne part avant « Confier la tâche ».
+    /// Prépare une tâche à partir d'une issue, ou d'une pull request à corriger. Rien ne part avant « Confier la tâche ».
     pub fn hand(&mut self, brief: Brief, window: &mut Window, cx: &mut Context<Self>) {
-        // Ce qu'on avait commencé à écrire reste, après l'issue ; l'issue précédente, elle, est remplacée.
+        // Ce qu'on avait commencé à écrire reste, à la suite ; une demande précédente, elle, est remplacée.
         let mine = self.prompt.read(cx).value().trim().to_owned();
         let mut text = brief.prompt.clone();
         if self.brief.is_none() && !mine.is_empty() {
@@ -308,7 +311,13 @@ impl Atelier {
     fn record(&self, root: &std::path::Path, prompt: &str) -> Record {
         let mut record = Record::new(root, prompt);
         record.agent = self.kind;
-        record.issue = self.brief.as_ref().map(|brief| brief.source.clone());
+        match self.brief.as_ref().map(|brief| brief.origin.clone()) {
+            Some(Origin::Issue(source)) => record.issue = Some(source),
+            Some(Origin::Pull(pull, start)) => {
+                (record.pull, record.from) = (Some(pull), Some(start));
+            }
+            None => {}
+        }
         record
     }
 
@@ -323,11 +332,37 @@ impl Atelier {
         let brief = self.brief.as_ref()?;
         let mut notes = Vec::new();
         if !brief.member {
+            let who = if brief.author.contains(", ") {
+                "ne sont pas membres"
+            } else {
+                "n'est pas membre"
+            };
             notes.push(format!(
-                "{} n'est pas membre du dépôt : relisez tout, ce texte part à l'agent.",
+                "{} {who} du dépôt : relisez tout, ce texte part à l'agent.",
                 brief.author
             ));
         }
+        let (sign, origin) = match &brief.origin {
+            Origin::Issue(source) => (
+                "circle-alert",
+                format!(
+                    "Issue #{} de {}, écrite par {}",
+                    source.number, source.repository, brief.author
+                ),
+            ),
+            Origin::Pull(pull, start) => {
+                notes.push(
+                    "L'agent part du code de cette pull request, pas de votre dossier.".into(),
+                );
+                (
+                    "git-pull-request",
+                    format!(
+                        "Pull request #{} de {}, branche {}",
+                        start.number, pull.repository, pull.branch
+                    ),
+                )
+            }
+        };
         if brief.hidden {
             notes.push("Kiln a retiré du texte que GitHub n'affiche pas.".to_owned());
         }
@@ -347,17 +382,14 @@ impl Atelier {
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(icon("circle-alert").small().text_color(cx.theme().success))
-                        .child(div().text_sm().child(format!(
-                            "Issue #{} de {}, écrite par {}",
-                            brief.source.number, brief.source.repository, brief.author
-                        )))
+                        .child(icon(sign).small().text_color(cx.theme().success))
+                        .child(div().text_sm().child(origin))
                         .child(
                             Button::new("atelier-drop-issue")
                                 .icon(icon("x"))
                                 .xsmall()
                                 .ghost()
-                                .tooltip("Abandonner cette issue")
+                                .tooltip("Abandonner cette demande")
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.drop_brief(window, cx)),
                                 ),
@@ -1716,6 +1748,14 @@ impl Atelier {
         let (status, _) = self.status(record);
         let act = |id: &str| id.to_owned();
         let (stop, remove, review) = (act(&id), act(&id), act(&id));
+        // Une demande tirée de GitHub fait des pages : elle repousserait ce que l'agent a fait.
+        let long = record.prompt.lines().count() > 4;
+        let whole = self.whole.as_ref() == Some(&id);
+        let shown = if long && !whole {
+            record.prompt.lines().next().unwrap_or_default().to_owned()
+        } else {
+            record.prompt.clone()
+        };
         let head = h_flex()
             .gap_3()
             .items_start()
@@ -1723,11 +1763,26 @@ impl Atelier {
             .child(
                 v_flex()
                     .min_w_0()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(record.prompt.clone()),
-                    )
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(shown))
+                    .when(long, |d| {
+                        let id = id.clone();
+                        d.child(
+                            h_flex().child(
+                                Button::new("atelier-unfold")
+                                    .label(if whole {
+                                        "Réduire la demande"
+                                    } else {
+                                        "Voir toute la demande"
+                                    })
+                                    .xsmall()
+                                    .ghost()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.whole = (!whole).then(|| id.clone());
+                                        cx.notify();
+                                    })),
+                            ),
+                        )
+                    })
                     .child(Self::note(
                         if running || record.seconds == 0 || self.controls.contains_key(&id) {
                             format!("{status}, avec {}", record.agent.name())
@@ -1853,7 +1908,11 @@ impl Atelier {
                                     })),
                             )
                             .child(Self::note(
-                                "Dans la copie, pas encore dans votre projet.",
+                                if record.from.is_some() {
+                                    "Dans la copie, pas encore dans la pull request."
+                                } else {
+                                    "Dans la copie, pas encore dans votre projet."
+                                },
                                 cx,
                             )),
                     )
@@ -2039,7 +2098,8 @@ impl Render for Atelier {
 
 #[cfg(test)]
 mod tests {
-    use super::Brief;
+    use super::{Brief, Origin};
+    use rsdev_core::atelier::{relecture::demande::Pull, taches::Start};
     use rsdev_core::github::issue::Source;
     // Pas de `super::*` : il ramènerait la macro `test` de GPUI, que `#[test]` appellerait en boucle.
     use super::{
@@ -2129,11 +2189,11 @@ mod tests {
         cx.update(gpui_kit::init);
         let (view, cx) = cx.add_window_view(Atelier::new);
         let brief = |number: u32| Brief {
-            source: Source {
+            origin: Origin::Issue(Source {
                 repository: "a/b".into(),
                 number,
                 title: "Total faux".into(),
-            },
+            }),
             author: "lea".into(),
             member: false,
             prompt: format!("Traite l'issue #{number}"),
@@ -2159,6 +2219,23 @@ mod tests {
                 record.issue.is_none(),
                 "la tâche suivante ne cite plus l'issue"
             );
+            // Une pull request à corriger : la tâche part de son code, et ses changements y retournent.
+            let start = Start {
+                number: 3,
+                commit: "abc".into(),
+            };
+            let pull = Pull {
+                branch: "remise".into(),
+                ..Pull::default()
+            };
+            let fix = Brief {
+                origin: Origin::Pull(pull.clone(), start.clone()),
+                ..brief(3)
+            };
+            view.hand(fix, window, cx);
+            let record = view.record(std::path::Path::new("/x"), "Corrige");
+            assert_eq!((record.pull, record.from), (Some(pull), Some(start)));
+            assert!(record.issue.is_none());
         });
     }
 

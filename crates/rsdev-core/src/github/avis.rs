@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
+    corriger::{Failure, failures},
     explain,
     issue::{member, visible},
     text,
@@ -60,6 +61,8 @@ pub struct Said {
     pub member: bool,
     pub when: String,
     pub text: String,
+    /// Du texte que GitHub ne montre pas a été retiré.
+    pub hidden: bool,
     /// L'avis donné avec, s'il y en a un.
     pub verdict: Option<Verdict>,
 }
@@ -99,6 +102,12 @@ pub struct Reading {
     pub body: String,
     pub talk: Vec<Said>,
     pub threads: Vec<Thread>,
+    /// Les contrôles en échec sur ce commit.
+    pub failures: Vec<Failure>,
+    /// Des contrôles tournent encore.
+    pub pending: bool,
+    /// Pourquoi Kiln ne peut rien y ajouter.
+    pub locked: Option<String>,
     /// GitHub en a plus que ce qui est montré.
     pub cut: bool,
     pub changes: Vec<Change>,
@@ -125,6 +134,13 @@ impl Address {
             repository: format!("{owner}/{name}"),
             number: parts.next()?.parse().ok()?,
         })
+    }
+
+    pub fn url(&self) -> String {
+        format!(
+            "https://{}/{}/pull/{}",
+            self.host, self.repository, self.number
+        )
     }
 }
 
@@ -274,11 +290,16 @@ fn ask(dir: &Path, host: &str, query: &str, variables: &Value) -> Result<Value, 
 }
 
 const READ: &str = "query($owner:String!,$name:String!,$number:Int!){
-  repository(owner:$owner,name:$name){pullRequest(number:$number){
-    id title body state isDraft viewerDidAuthor baseRefName baseRefOid headRefName headRefOid
+  repository(owner:$owner,name:$name){defaultBranchRef{name} pullRequest(number:$number){
+    id title body state isDraft isCrossRepository viewerDidAuthor baseRefName baseRefOid headRefName headRefOid
     author{login} authorAssociation
     comments(first:100){pageInfo{hasNextPage} nodes{author{login} authorAssociation createdAt body isMinimized}}
     reviews(first:100){pageInfo{hasNextPage} nodes{author{login} authorAssociation createdAt body state}}
+    commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{
+      ... on CheckRun{databaseId name status conclusion title summary
+        checkSuite{app{slug} workflowRun{workflow{name}}}
+        annotations(first:20){nodes{path message annotationLevel location{start{line}}}}}
+      ... on StatusContext{context state description}}}}}}}
     reviewThreads(first:100){pageInfo{hasNextPage} nodes{
       id path line diffSide isResolved isOutdated viewerCanReply
       comments(first:50){pageInfo{hasNextPage} nodes{author{login} authorAssociation createdAt body diffHunk}}}}
@@ -289,13 +310,15 @@ fn nodes(value: &Value) -> impl Iterator<Item = &Value> {
 }
 
 fn said(item: &Value) -> Said {
+    let (shown_text, hidden) = visible(&text(item, "body"));
     Said {
         author: (item["author"]["login"].as_str())
             .unwrap_or("compte supprimé")
             .to_owned(),
         member: member(&text(item, "authorAssociation")),
         when: text(item, "createdAt"),
-        text: visible(&text(item, "body")).0,
+        text: shown_text,
+        hidden,
         verdict: match item["state"].as_str() {
             Some("APPROVED") => Some(Verdict::Approve),
             Some("CHANGES_REQUESTED") => Some(Verdict::Changes),
@@ -351,6 +374,19 @@ fn parse(address: &Address, answer: &Value) -> Result<(Reading, String), String>
         .any(|k| more(&item[k]))
         || nodes(&item["reviewThreads"]).any(|t| more(&t["comments"]));
     let opening = said(item);
+    let branch = text(item, "headRefName");
+    let locked = if item["state"] != "OPEN" {
+        Some("cette pull request n'est plus ouverte".to_owned())
+    } else if item["isCrossRepository"] == true {
+        Some("elle vient d'une copie du dépôt : Kiln la lit, mais n'y ajoute rien".to_owned())
+    } else if answer["repository"]["defaultBranchRef"]["name"] == branch.as_str() {
+        Some(format!(
+            "elle part de {branch}, la branche principale : Kiln n'y envoie rien"
+        ))
+    } else {
+        None
+    };
+    let (failures, pending) = failures(item);
     let reading = Reading {
         id: id.to_owned(),
         address: address.clone(),
@@ -360,11 +396,14 @@ fn parse(address: &Address, answer: &Value) -> Result<(Reading, String), String>
         mine: item["viewerDidAuthor"] == true,
         draft: item["isDraft"] == true,
         base: text(item, "baseRefName"),
-        branch: text(item, "headRefName"),
+        branch,
         head: text(item, "headRefOid"),
         body: opening.text,
         talk,
         threads: nodes(&item["reviewThreads"]).map(thread).collect(),
+        failures,
+        pending,
+        locked,
         cut,
         changes: Vec::new(),
     };
@@ -467,4 +506,4 @@ fn send_with(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

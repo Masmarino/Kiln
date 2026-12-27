@@ -219,8 +219,49 @@ fn missing(git: &Aside, tip: &str) -> Result<Vec<String>, String> {
     Ok(found.into_iter().collect())
 }
 
-/// Demande à GitHub et au projet de quoi remplir le formulaire. `before` : la pull request déjà faite par cette tâche.
-pub fn prepare(root: &Path, before: Option<&Pull>) -> Result<Ready, String> {
+/// La pull request où ajouter un commit ; aucune : il en faut une nouvelle.
+fn target(
+    before: Option<&Pull>,
+    fixing: bool,
+    place: &crate::github::Place,
+    state: impl Fn(&str) -> Result<String, String>,
+) -> Result<Option<Pull>, String> {
+    let Some(pull) = before else {
+        return Ok(None);
+    };
+    if pull.repository != place.repository {
+        return if fixing {
+            Err(format!(
+                "la pull request est dans {}, pas dans {}",
+                pull.repository, place.repository
+            ))
+        } else {
+            Ok(None)
+        };
+    }
+    let open = match &pull.url {
+        Some(url) => match state(url)?.as_str() {
+            "OPEN" => true,
+            // Fusionnée, son code est dans la branche visée : la suite peut en faire une nouvelle.
+            "CLOSED" if fixing => {
+                return Err("cette pull request est fermée : rien ne peut y être ajouté".into());
+            }
+            _ => false,
+        },
+        None => true,
+    };
+    if open && pull.branch == place.branch {
+        return Err(format!(
+            "{} est la branche principale : Kiln n'y envoie rien",
+            pull.branch
+        ));
+    }
+    Ok(open.then(|| pull.clone()))
+}
+
+/// Demande à GitHub et au projet de quoi remplir le formulaire. `before` : la pull request déjà faite par cette tâche, ou celle
+/// qu'elle corrige si `fixing`.
+pub fn prepare(root: &Path, before: Option<&Pull>, fixing: bool) -> Result<Ready, String> {
     let git = Aside::new(root);
     let remote = remote(&git)?;
     let url = git.text(&["remote", "get-url", "--", &remote])?;
@@ -231,17 +272,20 @@ pub fn prepare(root: &Path, before: Option<&Pull>) -> Result<Ready, String> {
             place.repository
         ));
     }
-    let open = match before {
-        Some(pull) if pull.repository == place.repository => match &pull.url {
-            Some(url) => crate::github::is_open(root, url)?.then(|| pull.clone()),
-            None => Some(pull.clone()),
-        },
-        _ => None,
+    let found = |url: &str| crate::github::state(root, url);
+    let open = target(before, fixing, &place, found)?;
+    let base = match before {
+        Some(pull) if fixing => pull.base.clone(),
+        _ => (open.as_ref()).map_or(place.branch, |pull| pull.base.clone()),
     };
-    let base = (open.as_ref()).map_or(place.branch, |pull| pull.base.clone());
     fetch(&git, &remote, &base)?;
     Ok(Ready {
-        missing: missing(&git, &remote_ref(&remote, &base))?,
+        // Une correction part du code de la pull request : le projet n'y est pour rien.
+        missing: if fixing {
+            Vec::new()
+        } else {
+            missing(&git, &remote_ref(&remote, &base))?
+        },
         hooks: hooks(&git),
         remote,
         repository: place.repository,
