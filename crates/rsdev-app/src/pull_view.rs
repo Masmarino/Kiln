@@ -1,11 +1,12 @@
 //! Relire une pull request sans changer de branche : ses fichiers à gauche, ses lignes au milieu, ce qui s'y dit à droite.
 //! L'avis se prépare ici et part en une fois.
 
-use std::path::PathBuf;
+use std::{collections::BTreeSet, path::PathBuf};
 
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
+    checkbox::Checkbox,
     h_flex,
     input::{Textarea, TextareaState},
     v_flex,
@@ -17,6 +18,8 @@ use rsdev_core::{
     github::{
         self,
         avis::{Comment, Draft, Reading, Reply, Said, Side, Thread, Verdict},
+        corriger::{self, Item},
+        issue::Brief,
     },
 };
 
@@ -30,6 +33,8 @@ pub enum PullEvent {
     /// L'avis est parti.
     Sent(u32),
     Failed(String),
+    /// À faire corriger par l'agent.
+    Hand(Box<Brief>),
     Close,
 }
 
@@ -38,6 +43,7 @@ enum Tab {
     File,
     Talk,
     Mine,
+    Fix,
 }
 
 /// Ce qu'on est en train d'écrire.
@@ -70,6 +76,10 @@ pub struct PullView {
     notice: Option<String>,
     loading: bool,
     sending: bool,
+    /// Ce que l'agent aura à corriger.
+    chosen: BTreeSet<Item>,
+    /// La demande se prépare : les journaux se téléchargent.
+    preparing: bool,
     _watch: Vec<Subscription>,
 }
 
@@ -116,6 +126,8 @@ impl PullView {
             notice: None,
             loading: false,
             sending: false,
+            chosen: BTreeSet::new(),
+            preparing: false,
             _watch: watch,
         }
     }
@@ -189,6 +201,10 @@ impl PullView {
         let ix = path
             .and_then(|path| reading.changes.iter().position(|c| c.path == path))
             .unwrap_or(0);
+        // Ce qui est nouveau est à regarder : on repart des choix proposés.
+        self.chosen = (corriger::items(&reading).into_iter())
+            .filter_map(|(item, checked)| checked.then_some(item))
+            .collect();
         self.reading = Some(reading);
         self.body
             .update(cx, |field, cx| field.set_value(text, window, cx));
@@ -290,6 +306,31 @@ impl PullView {
             this.update_in(cx, |this, window, cx| {
                 this.sending = false;
                 this.sent(done, window, cx);
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Prépare la demande à l'agent. Rien ne part : elle se relit d'abord dans l'atelier.
+    fn hand(&mut self, cx: &mut Context<Self>) {
+        let Some(reading) = self.reading.clone().filter(|_| !self.preparing) else {
+            return;
+        };
+        self.preparing = true;
+        self.notice = None;
+        let (root, chosen) = (self.root.clone(), self.chosen.clone());
+        let brief = cx.background_spawn(async move { corriger::brief(&root, &reading, &chosen) });
+        cx.spawn(async move |this, cx| {
+            let brief = brief.await;
+            this.update(cx, |this, cx| {
+                this.preparing = false;
+                match brief {
+                    Ok(brief) => cx.emit(PullEvent::Hand(Box::new(brief))),
+                    Err(error) => this.notice = Some(format!("Demande non préparée : {error}.")),
+                }
+                cx.notify();
             })
             .ok();
         })
@@ -792,6 +833,125 @@ impl PullView {
         found
     }
 
+    fn render_fix(&self, reading: &Reading, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        if let Some(why) = &reading.locked {
+            return vec![
+                Self::muted(format!("Pas de correction possible : {why}."), cx).into_any_element(),
+            ];
+        }
+        let mut found = vec![
+            Self::muted(
+                "L'agent part du code de cette pull request, dans une copie. Vous relisez ses corrections, puis Kiln les y ajoute.",
+                cx,
+            )
+            .into_any_element(),
+        ];
+        if reading.pending {
+            found.push(
+                Self::warn(
+                    "Des contrôles tournent encore : actualisez à la fin pour voir leurs échecs."
+                        .into(),
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
+        let items = corriger::items(reading);
+        if items.is_empty() {
+            found.push(
+                Self::muted("Aucun contrôle en échec, aucune discussion ouverte.", cx)
+                    .into_any_element(),
+            );
+            return found;
+        }
+        for (ix, (item, _)) in items.into_iter().enumerate() {
+            let outside = |said: &Said| {
+                if said.member {
+                    ""
+                } else {
+                    " (hors du dépôt)"
+                }
+            };
+            let (name, text) = match &item {
+                Item::Check(ix) => {
+                    let failure = &reading.failures[*ix];
+                    let line = failure.detail.lines().next().unwrap_or("Contrôle en échec");
+                    (failure.name.clone(), line.to_owned())
+                }
+                Item::Thread(id) => {
+                    let Some(thread) = reading.threads.iter().find(|t| t.id == *id) else {
+                        continue;
+                    };
+                    let place = match thread.line {
+                        Some(line) => format!("{}, ligne {line}", thread.path),
+                        None => thread.path.clone(),
+                    };
+                    let said = &thread.said[0];
+                    let more = match thread.said.len() {
+                        1 => String::new(),
+                        2 => " (1 réponse)".to_owned(),
+                        n => format!(" ({} réponses)", n - 1),
+                    };
+                    (
+                        place,
+                        format!("{}{} : {}{more}", said.author, outside(said), said.text),
+                    )
+                }
+                Item::Talk(ix) => {
+                    let said = &reading.talk[*ix];
+                    (
+                        format!("{}{}", said.author, outside(said)),
+                        said.text.clone(),
+                    )
+                }
+            };
+            let failed = matches!(item, Item::Check(_));
+            let checked = self.chosen.contains(&item);
+            found.push(
+                Self::card(cx)
+                    .child(
+                        Checkbox::new(("pull-fix", ix))
+                            .label(name)
+                            .checked(checked)
+                            .disabled(self.preparing)
+                            .on_click(cx.listener(move |this, keep: &bool, _, cx| {
+                                if *keep {
+                                    this.chosen.insert(item.clone());
+                                } else {
+                                    this.chosen.remove(&item);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .line_clamp(4)
+                            .when(failed, |d| d.text_color(cx.theme().danger))
+                            .child(text),
+                    )
+                    .into_any_element(),
+            );
+        }
+        found.push(
+            h_flex()
+                .child(
+                    Button::new("pull-hand")
+                        .label(if self.preparing {
+                            "Lecture des journaux…"
+                        } else {
+                            "Préparer la tâche"
+                        })
+                        .small()
+                        .primary()
+                        .disabled(self.preparing || self.loading || self.chosen.is_empty())
+                        .on_click(cx.listener(|this, _, _, cx| this.hand(cx))),
+                )
+                .into_any_element(),
+        );
+        found
+    }
+
     fn render_side(&self, reading: &Reading, cx: &mut Context<Self>) -> impl IntoElement {
         let path = self.change().map(|c| c.path.clone()).unwrap_or_default();
         let here = self.threads(&path).count()
@@ -799,6 +959,7 @@ impl PullView {
                 .filter(|c| c.path == path)
                 .count();
         let mine = self.draft.comments.len() + self.draft.replies.len();
+        let fixes = self.chosen.len();
         let tab = |id: &'static str, label: String, tab: Tab, cx: &mut Context<Self>| {
             section_tab(id, label, self.tab == tab, cx).on_click(cx.listener(
                 move |this, _, _, cx| {
@@ -815,6 +976,7 @@ impl PullView {
             Tab::File => self.render_file_talk(cx),
             Tab::Talk => self.render_talk(reading, cx),
             Tab::Mine => self.render_mine(reading, cx),
+            Tab::Fix => self.render_fix(reading, cx),
         };
         v_flex()
             .flex_shrink_0()
@@ -844,6 +1006,12 @@ impl PullView {
                         "pull-tab-mine",
                         format!("Mon avis ({mine})"),
                         Tab::Mine,
+                        cx,
+                    ))
+                    .child(tab(
+                        "pull-tab-fix",
+                        format!("Corriger ({fixes})"),
+                        Tab::Fix,
                         cx,
                     )),
             )
@@ -1108,6 +1276,9 @@ mod tests {
                 said: Vec::new(),
             }],
             cut: false,
+            failures: Vec::new(),
+            pending: false,
+            locked: None,
             changes: copy.changes().unwrap(),
         };
         let (view, cx) = cx.add_window_view(|window, cx| {

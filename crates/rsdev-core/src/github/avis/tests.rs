@@ -1,11 +1,11 @@
 use super::*;
 use std::cell::RefCell;
 
-fn address() -> Address {
+pub(in crate::github) fn address() -> Address {
     Address::parse("https://github.com/a/b/pull/7").unwrap()
 }
 
-fn answer() -> Value {
+pub(in crate::github) fn answer() -> Value {
     let person = |login: &str, link: &str, at: &str, body: &str| json!({"author": {"login": login}, "authorAssociation": link, "createdAt": at, "body": body});
     let mut minimized = person("spam", "NONE", "2026-01-01T00:00:00Z", "pub");
     minimized["isMinimized"] = json!(true);
@@ -51,7 +51,7 @@ fn answer() -> Value {
     json!({"repository": {"pullRequest": item}})
 }
 
-fn reading() -> Reading {
+pub(in crate::github) fn reading() -> Reading {
     parse(&address(), &answer()).unwrap().0
 }
 

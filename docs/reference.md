@@ -723,6 +723,18 @@ interrogé. Les méta-schémas `json-schema.org` sont ignorés. Suit le
   - Les caractères invisibles, ou qui changent l'ordre de lecture du code, sont écrits par leur numéro et signalés.
   - GitHub ne permet pas d'approuver sa propre pull request. Kiln montre au plus 100 discussions et le dit. Le texte s'affiche
     sans mise en forme ni images. Marquer une discussion comme réglée se fait sur GitHub.
+- **Faire corriger une pull request** (onglet *Corriger* d'une pull request ouverte) : on coche les contrôles en échec, les
+  discussions ouvertes et les commentaires à confier à l'agent. *Préparer la tâche* remplit le formulaire de l'atelier ; rien ne
+  part avant *Confier la tâche*.
+  - L'agent part du code de la pull request, dans une copie. La branche en cours et vos fichiers ne changent pas. Les fichiers
+    gérés par Git LFS y restent des renvois et les sous-modules y sont vides.
+  - Le journal d'un contrôle GitHub Actions est réduit à l'étape en échec, aux lignes qui entourent les erreurs et à la fin. Un
+    contrôle d'un autre service n'apporte que ce qu'il affiche sur GitHub.
+  - Ce qu'écrit une personne extérieure au dépôt n'est jamais coché d'avance, et le formulaire la nomme. La demande dit à
+    l'agent que ces textes décrivent un problème et ne lui donnent pas d'ordres.
+  - Après relecture, *Ajouter à la pull request* envoie les blocs cochés en un commit, à votre nom et sans rien écraser. Ces
+    changements ne se reprennent pas dans le projet, qui est sur une autre branche.
+  - Kiln n'ajoute rien à une pull request fermée, venue d'une copie du dépôt (*fork*), ou qui part de la branche principale.
 - Les refactorings du serveur de langage qui créent ou renomment des fichiers (extraire un module) sont appliqués ;
   rien ne sort du projet et aucun fichier existant n'est écrasé.
 
@@ -1052,6 +1064,7 @@ les paquets Linux (`scripts/build-linux.sh`) et ceux de Windows (`target/windows
 ### Jamais essayé en conditions réelles
 
 - [ ] L'assistant de code avec un vrai fournisseur.
+- [ ] Une pull request corrigée par un vrai agent : tout le reste du parcours a été essayé sur un vrai dépôt.
 - [ ] Kubernetes sur un vrai cluster ; création et fusion de pull requests sur un vrai dépôt.
 - [ ] SSH vers un serveur distant (mot de passe, `ProxyJump`) ; SQL Server avec TLS.
 - [ ] Diagramme des relations avec MySQL, SQL Server et Oracle ; schémas JSON lus par `https://`.

@@ -83,6 +83,8 @@ pub struct ReviewView {
     /// La pull request déjà faite, et celle qu'on prépare.
     pull: Option<Pull>,
     proposal: Option<demande::Proposal>,
+    /// Le numéro de la pull request que la tâche corrige. Son code n'est pas celui du projet : rien ne s'y reprend.
+    fixing: Option<u32>,
     /// L'issue d'où vient la tâche : la pull request la citera.
     issue: Option<Source>,
     /// Le résumé de l'agent, proposé comme texte.
@@ -116,6 +118,7 @@ impl ReviewView {
             scroll: UniformListScrollHandle::new(),
             pull: record.pull.clone(),
             proposal: None,
+            fixing: record.from.as_ref().map(|start| start.number),
             issue: record.issue.clone(),
             conclusion: record.conclusion().to_owned(),
         };
@@ -497,16 +500,18 @@ impl ReviewView {
                             this.refuse(all, cx);
                         })),
                 )
-                .child(
-                    Button::new("review-take-all")
-                        .label("Tout reprendre")
-                        .small()
-                        .primary()
-                        .disabled(idle)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            cx.emit(ReviewEvent::Take(this.everything()))
-                        })),
-                )
+                .when(self.fixing.is_none(), |d| {
+                    d.child(
+                        Button::new("review-take-all")
+                            .label("Tout reprendre")
+                            .small()
+                            .primary()
+                            .disabled(idle)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.emit(ReviewEvent::Take(this.everything()))
+                            })),
+                    )
+                })
             })
             .child(
                 Button::new("review-close")
@@ -567,18 +572,20 @@ impl ReviewView {
                 .px_2()
                 .gap_2()
                 .bg(cx.theme().muted.opacity(0.5))
-                .child(
-                    Button::new(("take-block", block))
-                        .label("Reprendre")
-                        .xsmall()
-                        .outline()
-                        .disabled(self.working)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(pick) = this.pick(Some(vec![block])) {
-                                cx.emit(ReviewEvent::Take(pick));
-                            }
-                        })),
-                )
+                .when(self.fixing.is_none(), |d| {
+                    d.child(
+                        Button::new(("take-block", block))
+                            .label("Reprendre")
+                            .xsmall()
+                            .outline()
+                            .disabled(self.working)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(pick) = this.pick(Some(vec![block])) {
+                                    cx.emit(ReviewEvent::Take(pick));
+                                }
+                            })),
+                    )
+                })
                 .child(
                     Button::new(("refuse-block", block))
                         .label("Refuser")
@@ -702,18 +709,20 @@ impl ReviewView {
                                     }
                                 })),
                         )
-                        .child(
-                            Button::new("review-take-file")
-                                .label("Reprendre le fichier")
-                                .small()
-                                .outline()
-                                .disabled(self.working)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(pick) = this.pick(None) {
-                                        cx.emit(ReviewEvent::Take(pick));
-                                    }
-                                })),
-                        )
+                        .when(self.fixing.is_none(), |d| {
+                            d.child(
+                                Button::new("review-take-file")
+                                    .label("Reprendre le fichier")
+                                    .small()
+                                    .outline()
+                                    .disabled(self.working)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(pick) = this.pick(None) {
+                                            cx.emit(ReviewEvent::Take(pick));
+                                        }
+                                    })),
+                            )
+                        })
                     }),
             )
             .children(self.render_clash(change, cx))
@@ -760,7 +769,9 @@ impl Render for ReviewView {
             (None, Some(_)) => empty_state(
                 "check",
                 "Tout est relu",
-                if self.pull.is_some() {
+                if self.fixing.is_some() {
+                    "Ce que vous avez envoyé est dans la pull request. Vos fichiers n'ont pas changé."
+                } else if self.pull.is_some() {
                     "Ce que vous avez envoyé est dans la pull request. Ce que vous avez repris est dans vos fichiers, sans commit."
                 } else {
                     "Ce que vous avez repris est dans vos fichiers, sans commit."

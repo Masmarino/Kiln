@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{run, text};
+use crate::atelier::{relecture::demande::Pull, taches::Start};
 
 /// Au-delà, le texte est coupé : une issue peut contenir un journal entier.
 const MAX_CHARS: usize = 20_000;
@@ -27,12 +28,21 @@ impl Source {
     }
 }
 
-/// Une issue, prête à être relue puis confiée.
+/// D'où vient une demande tirée de GitHub.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Origin {
+    Issue(Source),
+    /// Une pull request à corriger, et le code d'où l'agent part.
+    Pull(Pull, Start),
+}
+
+/// Une demande tirée de GitHub, prête à être relue puis confiée.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Brief {
-    pub source: Source,
+    pub origin: Origin,
+    /// L'auteur de l'issue, ou les personnes extérieures citées.
     pub author: String,
-    /// L'auteur peut écrire dans le dépôt.
+    /// Tous ceux dont le texte est repris peuvent écrire dans le dépôt.
     pub member: bool,
     /// La demande proposée à l'agent.
     pub prompt: String,
@@ -139,11 +149,11 @@ fn read(issue: &Value, comments: &Value) -> Option<Brief> {
         prompt.push_str("\n\n(texte coupé)");
     }
     Some(Brief {
-        source: Source {
+        origin: Origin::Issue(Source {
             repository,
             number,
             title,
-        },
+        }),
         author,
         member: member(&text(issue, "author_association")),
         prompt,
@@ -221,7 +231,10 @@ mod tests {
             (brief.others, brief.member, brief.hidden, brief.cut),
             (1, false, false, false)
         );
-        assert_eq!(brief.source.closing(), "Closes a/b#12");
+        let Origin::Issue(source) = &brief.origin else {
+            panic!("une issue");
+        };
+        assert_eq!(source.closing(), "Closes a/b#12");
         assert!(read(&json!({"message": "Not Found"}), &Value::Null).is_none());
     }
 

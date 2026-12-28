@@ -439,6 +439,22 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Remplit le formulaire de l'atelier avec une demande tirée de GitHub.
+    pub(super) fn hand_brief(
+        &mut self,
+        brief: &rsdev_core::github::issue::Brief,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.panel != Some(Panel::Atelier) {
+            self.show_atelier(cx);
+        }
+        self.review = None;
+        let brief = brief.clone();
+        self.atelier
+            .update(cx, |atelier, cx| atelier.hand(brief, window, cx));
+    }
+
     /// Relit une pull request à la place de l'éditeur. La branche et les fichiers ne bougent pas.
     pub(super) fn show_pull(
         &mut self,
@@ -469,6 +485,7 @@ impl Workspace {
                     let line = error.lines().next().unwrap_or_default();
                     this.report(format!("Avis : {line}"), cx);
                 }
+                PullEvent::Hand(brief) => this.hand_brief(brief, window, cx),
                 PullEvent::Close => {
                     this.review = None;
                     this.focus_editor(window, cx);

@@ -917,14 +917,7 @@ impl Workspace {
             cx.subscribe_in(&github, window, |this, _, event, window, cx| match event {
                 GithubEvent::Changed(message) => this.after_git(Ok(message.clone()), window, cx),
                 GithubEvent::Read(pull) => this.show_pull(pull, window, cx),
-                GithubEvent::Hand(brief) => {
-                    if this.panel != Some(Panel::Atelier) {
-                        this.show_atelier(cx);
-                    }
-                    let brief = (**brief).clone();
-                    this.atelier
-                        .update(cx, |atelier, cx| atelier.hand(brief, window, cx));
-                }
+                GithubEvent::Hand(brief) => this.hand_brief(brief, window, cx),
             }),
             cx.subscribe_in(
                 &repositories,

@@ -412,3 +412,155 @@ fn a_pull_request_github_refused_can_be_made_later() {
         "Suite"
     );
 }
+
+#[test]
+fn a_correction_starts_from_the_pull_request_and_joins_it() {
+    let b = Bench::new(
+        |_| {},
+        |root| {
+            // La branche d'une pull request, puis le projet revient ailleurs, avec du travail en cours.
+            git(root, &["switch", "-qc", "remise"]);
+            fs::write(root.join("a.txt"), START.replace("deux", "REMISE")).unwrap();
+            fs::write(root.join(".gitignore"), "force.log\n").unwrap();
+            fs::write(root.join("force.log"), "suivi\n").unwrap();
+            git(root, &["add", "-f", "."]);
+            git(root, &["commit", "-qm", "remise"]);
+            git(root, &["push", "-q", "origin", "remise"]);
+            git(root, &["switch", "-q", "main"]);
+            git(root, &["branch", "-qD", "remise"]);
+            git(root, &["update-ref", "-d", "refs/remotes/origin/remise"]);
+            git(root, &["reflog", "expire", "--expire=now", "--all"]);
+            git(root, &["gc", "-q", "--prune=now"]);
+            fs::write(root.join("a.txt"), "à moi\n").unwrap();
+        },
+    );
+    let commit = b.hub(&["rev-parse", "remise"]).trim().to_owned();
+    let before = b.state();
+    // Le projet ne l'a plus : il faut aller le chercher.
+    let place = b.dir.join("correction");
+    assert!(Workcopy::create_at(&b.root, &place, &commit).is_err());
+    b.hub(&["config", "uploadpack.allowAnySHA1InWant", "true"]);
+    super::super::distante::obtain(&b.root, "moi/projet", &commit).unwrap();
+    super::super::distante::obtain(&b.root, "moi/projet", &commit).unwrap();
+    assert!(super::super::distante::obtain(&b.root, "moi/projet", "--all").is_err());
+    let copy = Workcopy::create_at(&b.root, &place, &commit).unwrap();
+    assert_eq!(copy.changes().unwrap(), []);
+    let read = |name: &str| fs::read_to_string(copy.dir.join(name)).unwrap();
+    assert_eq!(read("a.txt"), START.replace("deux", "REMISE"));
+
+    fs::write(
+        copy.dir.join("a.txt"),
+        read("a.txt").replace("neuf", "NEUF"),
+    )
+    .unwrap();
+    fs::write(copy.dir.join("force.log"), "changé\n").unwrap();
+    let changes = copy.changes().unwrap();
+    assert_eq!(changes.len(), 2, "un fichier ignoré mais suivi compte");
+    let parts: Vec<Part> = changes.iter().map(|c| (c, None)).collect();
+    let ready = Ready {
+        open: Some(Pull {
+            branch: "remise".into(),
+            ..Pull::default()
+        }),
+        ..b.ready.clone()
+    };
+    assert_eq!(
+        copy.send(&b.root, &parts, &ready, "remise", "Corrections"),
+        Ok(Outcome::Sent)
+    );
+    assert_eq!(b.state(), before, "le projet n'a pas bougé");
+    assert_eq!(b.hub(&["rev-parse", "remise~1"]).trim(), commit);
+    assert_eq!(
+        b.hub(&["show", "remise:a.txt"]),
+        START.replace("deux", "REMISE").replace("neuf", "NEUF")
+    );
+    assert_eq!(copy.changes().unwrap(), []);
+}
+
+#[test]
+fn a_correction_keeps_the_line_endings_of_the_project() {
+    for (setting, ending) in [("true", "\r\n"), ("false", "\n")] {
+        let b = Bench::new(
+            |_| {},
+            |root| {
+                git(root, &["push", "-q", "origin", "main:remise"]);
+                git(root, &["config", "core.autocrlf", setting]);
+            },
+        );
+        let commit = b.hub(&["rev-parse", "remise"]).trim().to_owned();
+        let copy = Workcopy::create_at(&b.root, &b.dir.join("correction"), &commit).unwrap();
+        let text = fs::read_to_string(copy.dir.join("a.txt")).unwrap();
+        assert_eq!(text, START.replace('\n', ending), "autocrlf={setting}");
+        fs::write(copy.dir.join("a.txt"), text.replace("deux", "DEUX")).unwrap();
+        let changes = copy.changes().unwrap();
+        let parts: Vec<Part> = changes.iter().map(|c| (c, None)).collect();
+        let ready = Ready {
+            open: Some(Pull {
+                branch: "remise".into(),
+                ..Pull::default()
+            }),
+            ..b.ready.clone()
+        };
+        let sent = copy.send(&b.root, &parts, &ready, "remise", "Corrections");
+        assert_eq!(sent, Ok(Outcome::Sent));
+        let stat = b.hub(&["diff", "--numstat", "main", "remise"]);
+        assert_eq!(stat.trim(), "1\t1\ta.txt", "autocrlf={setting}");
+    }
+}
+
+#[test]
+fn a_shallow_project_still_gives_the_code_of_a_pull_request() {
+    let b = Bench::plain();
+    git(&b.dir, &["clone", "-q", "github.git", "autre"]);
+    setup(&b.dir.join("autre"));
+    b.other("a.txt", "deux commits\n");
+    let commit = b.hub(&["rev-parse", "main"]).trim().to_owned();
+    b.other("a.txt", "trois commits\n");
+    b.hub(&["config", "uploadpack.allowAnySHA1InWant", "true"]);
+    let url = format!("file://{}", b.dir.join("github.git").display());
+    git(&b.dir, &["clone", "-q", "--depth=1", &url, "court"]);
+    let root = b.dir.join("court");
+    setup(&root);
+    super::super::distante::obtain(&root, "moi/projet", &commit).unwrap();
+    let copy = Workcopy::create_at(&root, &b.dir.join("tache2"), &commit).unwrap();
+    let text = fs::read_to_string(copy.dir.join("a.txt")).unwrap();
+    assert_eq!(text, "deux commits\n");
+}
+
+#[test]
+fn a_correction_only_joins_an_open_pull_request() {
+    let place = crate::github::Place {
+        repository: "a/b".into(),
+        public: false,
+        branch: "main".into(),
+        parent: None,
+    };
+    let pull = Pull {
+        repository: "a/b".into(),
+        branch: "remise".into(),
+        url: Some("https://x".into()),
+        ..Pull::default()
+    };
+    let at = |pull: &Pull, fixing: bool, state: &str| {
+        target(Some(pull), fixing, &place, |_| Ok(state.to_owned()))
+    };
+    assert_eq!(at(&pull, true, "OPEN"), Ok(Some(pull.clone())));
+    // Fusionnée, la suite en fait une nouvelle. Fermée, son code n'est nulle part.
+    assert_eq!(at(&pull, true, "MERGED"), Ok(None));
+    assert!(at(&pull, true, "CLOSED").is_err());
+    assert_eq!(at(&pull, false, "CLOSED"), Ok(None));
+    let main = Pull {
+        branch: "main".into(),
+        ..pull.clone()
+    };
+    assert!(
+        at(&main, true, "OPEN").is_err(),
+        "jamais la branche principale"
+    );
+    let elsewhere = Pull {
+        repository: "c/d".into(),
+        ..pull
+    };
+    assert!(at(&elsewhere, true, "OPEN").is_err());
+    assert_eq!(at(&elsewhere, false, "OPEN"), Ok(None));
+}
