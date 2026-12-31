@@ -1,6 +1,24 @@
 //! Ce qui change d'un système à l'autre : dossiers, programmes, interpréteur et raccourcis.
 
-use std::{env, ffi::OsStr, path::PathBuf, process::Command};
+use std::{
+    env,
+    ffi::OsStr,
+    path::PathBuf,
+    process::Command,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+/// Le clavier est un AZERTY français sous Windows. Lu au lancement.
+static AZERTY: AtomicBool = AtomicBool::new(false);
+
+/// `layout` : l'identifiant que Windows donne à la disposition du clavier.
+pub fn set_keyboard(layout: &str) {
+    AZERTY.store(cfg!(windows) && layout == "0000040C", Ordering::Relaxed);
+}
+
+pub fn azerty() -> bool {
+    AZERTY.load(Ordering::Relaxed)
+}
 
 /// L'interpréteur Python : sous Windows, `python3` n'est qu'un relais vers la boutique Microsoft.
 pub const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
@@ -157,6 +175,25 @@ pub fn key_binding(mac_keys: &str, mac: bool) -> String {
     other.to_owned()
 }
 
+/// Le même raccourci sur un AZERTY, quand la combinaison y demande Maj, comme les chiffres, ou ne peut pas s'y taper : les
+/// caractères d'AltGr ne se combinent pas avec Ctrl. `true` : elle ne peut pas s'y taper.
+/// Ctrl+6 garde Maj : sa touche porte aussi le « - » de Ctrl+-.
+pub fn azerty_keys(keys: &str) -> Option<(&'static str, bool)> {
+    Some(match keys {
+        "ctrl-1" => ("ctrl-&", false),
+        "ctrl-8" => ("ctrl-_", false),
+        "ctrl-9" => ("ctrl-ç", false),
+        "ctrl-0" => ("ctrl-à", false),
+        "ctrl-/" => ("ctrl-:", false),
+        "ctrl-\\" => ("ctrl-*", true),
+        "ctrl-`" => ("ctrl-²", true),
+        "ctrl-shift-`" => ("ctrl-alt-²", true),
+        "ctrl-alt-]" => ("ctrl-alt-pagedown", true),
+        "ctrl-alt-[" => ("ctrl-alt-pageup", true),
+        _ => return None,
+    })
+}
+
 /// Une combinaison sous une forme comparable : l'ordre des signes et le dessin d'Entrée varient d'un texte à l'autre.
 pub fn same_keys(keys: &str) -> String {
     let mut signs: Vec<char> = keys.replace('↩', "⏎").chars().collect();
@@ -235,8 +272,17 @@ pub fn shortcut_label(text: &str, mac: bool) -> String {
     if mac {
         return text.to_owned();
     }
-    // Les combinaisons qui changent de touches, avant la traduction signe à signe.
+    label_on(text, azerty())
+}
+
+fn label_on(text: &str, azerty: bool) -> String {
     let mut text = text.to_owned();
+    if azerty {
+        for (from, to) in [("⇧⌘B", "Ctrl+Alt+²"), ("⌘\\", "Ctrl+*"), ("⌃`", "Ctrl+²")] {
+            text = text.replace(from, to);
+        }
+    }
+    // Les combinaisons qui changent de touches, avant la traduction signe à signe.
     for (from, to) in [
         ("⌥⇧⌘↑", "Alt+Maj+↑"),
         ("⌥⇧⌘↓", "Alt+Maj+↓"),
@@ -249,7 +295,7 @@ pub fn shortcut_label(text: &str, mac: bool) -> String {
     ] {
         text = text.replace(from, to);
     }
-    written_keys(&text, mac)
+    written_keys(&text, false)
 }
 
 /// Une combinaison écrite avec les touches du système, sans passer par celles que Kiln change d'un système à l'autre : pour un
@@ -320,6 +366,16 @@ fn plain(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn labels_follow_an_azerty_keyboard() {
+        assert_eq!(label_on("Terminal (⌃`)", true), "Terminal (Ctrl+²)");
+        assert_eq!(label_on("Terminal (⌃`)", false), "Terminal (Ctrl+`)");
+        assert_eq!(label_on("⇧⌘B", true), "Ctrl+Alt+²");
+        assert_eq!(label_on("⌘\\", true), "Ctrl+*");
+        // La touche marquée 1 : le nom qu'on lui donne ne change pas.
+        assert_eq!(label_on("⌘1", true), "Ctrl+1");
+    }
 
     #[test]
     fn shortcuts_are_rewritten_outside_the_mac() {

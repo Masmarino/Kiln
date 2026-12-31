@@ -304,11 +304,43 @@ const MAC: bool = cfg!(target_os = "macos");
 
 pub use importing::bind_shortcuts;
 
+/// Ce qui s'ajoute sur un AZERTY sous Windows, et si le raccourci d'origine ne peut pas s'y taper.
+fn azerty_bindings(cx: &App) -> Vec<(KeyBinding, bool)> {
+    if !rsdev_core::platform::azerty() {
+        return Vec::new();
+    }
+    let context = KeyBindingContextPredicate::parse(CONTEXT).ok().map(Rc::new);
+    let actions: [(&str, Box<dyn Action>); 10] = [
+        ("cmd-1", Box::new(ToggleSidebar)),
+        ("cmd-8", Box::new(ToggleServices)),
+        ("cmd-9", Box::new(ShowRepositories)),
+        ("cmd-0", Box::new(ToggleCommit)),
+        ("cmd-/", Box::new(ToggleComment)),
+        ("cmd-\\", Box::new(SplitEditor)),
+        ("ctrl-`", Box::new(ToggleTerminal)),
+        ("cmd-shift-b", Box::new(Branches)),
+        ("cmd-alt-]", Box::new(NextProject)),
+        ("cmd-alt-[", Box::new(PreviousProject)),
+    ];
+    (actions.into_iter())
+        .filter_map(|(mac_keys, action)| {
+            let keys = rsdev_core::platform::key_binding(mac_keys, false);
+            let (keys, hard) = rsdev_core::platform::azerty_keys(&keys)?;
+            let binding = KeyBinding::load(keys, action, context.clone(), false, None, cx);
+            Some((binding.ok()?, hard))
+        })
+        .collect()
+}
+
 pub fn bind_keys(cx: &mut App) {
     // GPUI garde ces textes : ils sont écrits une fois, au démarrage.
     let key = |mac_keys: &str| -> &'static str {
         rsdev_core::platform::key_binding(mac_keys, MAC).leak()
     };
+    // Les menus montrent la dernière liée : celle qu'on peut taper.
+    let (hard, other): (Vec<_>, Vec<_>) =
+        azerty_bindings(cx).into_iter().partition(|(_, hard)| *hard);
+    cx.bind_keys(other.into_iter().map(|(binding, _)| binding));
     cx.bind_keys([
         KeyBinding::new(key("cmd-o"), OpenFolder, Some(CONTEXT)),
         KeyBinding::new(key("cmd-0"), ToggleCommit, Some(CONTEXT)),
@@ -401,6 +433,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(key("alt-f12"), ToggleTerminal, Some(CONTEXT)),
         KeyBinding::new(key("ctrl-`"), ToggleTerminal, Some(CONTEXT)),
     ]);
+    cx.bind_keys(hard.into_iter().map(|(binding, _)| binding));
     cx.set_menus(menus());
     // Windows et Linux n'ont pas de barre système : la barre de titre la dessine d'après cette liste.
     GlobalState::global_mut(cx).set_app_menus(menus().into_iter().map(Menu::owned).collect());
@@ -2398,5 +2431,20 @@ mod shortcut_tests {
             }
         }
         assert!(taken.len() > 60, "{}", taken.len());
+        // Ce qui s'ajoute sur un AZERTY ne prend la place de rien, et n'oublie rien.
+        let mut added = 0;
+        for (mac, action) in taken.clone().into_values() {
+            let other = rsdev_core::platform::key_binding(&mac.replace(r"\\", r"\"), false);
+            let Some((keys, _)) = rsdev_core::platform::azerty_keys(&other) else {
+                continue;
+            };
+            let listed = format!("(\"{mac}\", Box::new({action}))");
+            assert!(source.contains(&listed), "{listed}");
+            let mut parts: Vec<&str> = keys.split('-').collect();
+            parts.sort_unstable();
+            assert!(!taken.contains_key(&parts), "{keys}");
+            added += 1;
+        }
+        assert_eq!(added, 10);
     }
 }

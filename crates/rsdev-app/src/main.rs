@@ -53,6 +53,7 @@ fn main() {
             background::listen(cx);
             appearance::register_grammars();
             appearance::init(true, cx);
+            rsdev_core::platform::set_keyboard(cx.keyboard_layout().id());
             workspace::bind_keys(cx);
             terminal::bind_keys(cx);
             if let Some(store) = rsdev_core::state::default_path() {

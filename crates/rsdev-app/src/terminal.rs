@@ -108,6 +108,9 @@ impl TerminalView {
         if key.modifiers.platform || self.marked.is_some() {
             return;
         }
+        if cfg!(windows) && composed(event) {
+            return;
+        }
         let bytes = self.terminal.key(
             &key.key,
             key.key_char.as_deref(),
@@ -257,6 +260,14 @@ impl Render for TerminalView {
     }
 }
 
+/// Windows rend ce caractère lui-même, une fois composé : « ^ » puis « e », ou AltGr et une touche, que rien d'autre ne
+/// distingue de Ctrl+Alt. Prendre la touche avant lui casserait la composition.
+fn composed(event: &KeyDownEvent) -> bool {
+    let key = &event.keystroke;
+    let plain = !key.modifiers.control && !key.modifiers.alt;
+    key.key_char.is_some() && (plain || event.prefer_character_input)
+}
+
 fn utf16_len(text: &str) -> usize {
     text.encode_utf16().count()
 }
@@ -348,5 +359,31 @@ impl EntityInputHandler for TerminalView {
         _: &mut Context<Self>,
     ) -> Option<usize> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{KeyDownEvent, composed};
+    use gpui_kit::Keystroke;
+
+    #[test]
+    fn windows_composes_accents_and_altgr() {
+        // La touche, ce qu'elle écrit, et si Windows préfère le caractère au raccourci (relevé sur un clavier français).
+        let event = |keys: &'static str, typed: Option<&str>, prefer| KeyDownEvent {
+            keystroke: Keystroke {
+                key_char: typed.map(str::to_owned),
+                ..Keystroke::parse(keys).unwrap()
+            },
+            is_held: false,
+            prefer_character_input: prefer,
+        };
+        assert!(composed(&event("^", Some("^"), true)));
+        assert!(composed(&event("e", Some("ê"), false)));
+        assert!(composed(&event("ctrl-alt-e", Some("€"), true)));
+        assert!(!composed(&event("ctrl-c", None, false)));
+        assert!(!composed(&event("ctrl-alt-l", None, false)));
+        assert!(!composed(&event("alt-b", Some("b"), false)));
+        assert!(!composed(&event("enter", None, false)));
     }
 }

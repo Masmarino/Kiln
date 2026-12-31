@@ -193,6 +193,11 @@ Exécuter ⇧F10, terminal de sortie Ctrl+Alt+J, supprimer la ligne Ctrl+Y, reno
 Ctrl+Alt+Maj+J, début du bloc Ctrl+Alt+Origine, et déplacer une ligne Alt+Maj+↑/↓. Dans le terminal, les touches Ctrl+lettre
 vont au programme ; copier et coller sont Ctrl+Maj+C et Ctrl+Maj+V. Les menus sont dans la barre de titre.
 
+Sous Windows avec un clavier français (AZERTY), Ctrl et les touches marquées 1, 8, 9 et 0 marchent sans Maj, comme Ctrl+: pour
+commenter ; Ctrl+6 garde Maj, sa touche portant aussi le « - » de Ctrl+-. Les combinaisons qui ne peuvent pas s'y taper
+changent : scinder l'éditeur Ctrl+*, terminal Ctrl+², branches Ctrl+Alt+², projet suivant ou précédent Ctrl+Alt+Page suivante ou
+précédente. La disposition est lue au lancement.
+
 | Raccourci | Action |
 |---|---|
 | ⌘O | Ouvrir un dossier : nouvel onglet de projet, nouvelle fenêtre ou à la place |
@@ -1056,8 +1061,8 @@ les paquets Linux (`scripts/build-linux.sh`) et ceux de Windows (`target/windows
 ### Windows et Linux
 
 - [ ] Windows : s'en servir pour de vrai (terminal, tâches, débogage, services, clavier français). Elle a été lancée et
-      ses tests passent, ceux des serveurs Rust, Go, Python, Kotlin, Vue et Svelte compris ; ceux de Java, TypeScript et
-      Angular sont installés mais pas essayés. Le script de l'assistant a installé 17 outils sur 17 (hors client Oracle,
+      ses tests passent, ceux des serveurs Rust, Go, Python, Kotlin, Vue, Svelte, TypeScript et Java compris ; celui
+      d'Angular est installé mais pas essayé. La frappe des accents et d'AltGr est à confirmer dans la vraie fenêtre. Le script de l'assistant a installé 17 outils sur 17 (hors client Oracle,
       à la licence à accepter soi-même), lancé depuis SSH et non par le bouton ; Bun refuse de s'installer depuis une
       console administrateur. Git y convertit les fins de ligne par défaut (`core.autocrlf`) :
       les tests la désactivent, et les opérations par lignes avec `autocrlf` actif restent à essayer.

@@ -342,9 +342,10 @@ fn key_bytes(
         };
     }
     // Sur un clavier français, ⌥ produit des caractères (`{`, `|`, `~`) : le texte tapé prime.
-    typed
-        .filter(|t| !t.is_empty())
-        .map(|t| t.as_bytes().to_vec())
+    let typed = typed.filter(|t| !t.is_empty())?;
+    // La touche n'écrit que sa lettre : Alt+B et Alt+F sont alors des commandes du shell.
+    let command = alt && typed.eq_ignore_ascii_case(key);
+    Some([if command { "\x1b" } else { "" }, typed].concat().into())
 }
 
 #[cfg(test)]
@@ -362,6 +363,10 @@ mod tests {
         assert_eq!(
             key_bytes("n", Some("~"), false, true, false),
             Some(b"~".to_vec())
+        );
+        assert_eq!(
+            key_bytes("b", Some("b"), false, true, false),
+            Some(b"\x1bb".to_vec())
         );
         assert_eq!(key_bytes("f5", None, false, false, false), None);
     }
