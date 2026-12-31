@@ -26,6 +26,8 @@ mod runner;
 mod security_view;
 mod services_model;
 mod services_view;
+mod share_view;
+mod sharing;
 mod terminal;
 mod tests_view;
 mod tray;

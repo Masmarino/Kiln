@@ -145,6 +145,8 @@ impl Workspace {
                 }
             }
         }
+        // Les extraits viennent d'arriver, après l'enregistrement des réglages.
+        self.share_settings(cx);
         self.close_viewer(window, cx);
         self.report(format!("Repris de VS Code : {}", done.join(", ")), cx);
     }

@@ -240,6 +240,7 @@ actions!(
         ShowKube,
         ShowAtelier,
         ImportVsCode,
+        ShareSettings,
         SshTerminal,
         SshOpenFolder,
         RemoteTerminal,
@@ -425,6 +426,7 @@ fn menus() -> Vec<Menu> {
             a("Outils des langages…", ShowTools),
             a("Réglages…", ShowSettings),
             a("Reprendre de VS Code…", ImportVsCode),
+            a("Réglages entre vos machines…", ShareSettings),
             MenuItem::separator(),
             MenuItem::os_submenu("Services", SystemMenuType::Services),
             MenuItem::separator(),
@@ -986,6 +988,7 @@ impl Workspace {
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     this.refresh_from_disk(window, cx);
+                    this.share_settings(cx);
                 } else {
                     this.autosave(cx);
                 }
@@ -2021,6 +2024,9 @@ impl Workspace {
             .on_action(cx.listener(|this, _: &ShowAtelier, _, cx| this.show_atelier(cx)))
             .on_action(
                 cx.listener(|this, _: &ImportVsCode, window, cx| this.show_import(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ShareSettings, window, cx| this.show_share(window, cx)),
             )
             .on_action(
                 cx.listener(|this, _: &SshTerminal, window, cx| this.ssh_terminal(window, cx)),

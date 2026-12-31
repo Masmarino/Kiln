@@ -48,6 +48,24 @@ pub fn name(root: &Path) -> String {
     name.to_string_lossy().into_owned()
 }
 
+/// Des réglages sont venus du dossier commun : chaque projet ouvert les prend.
+pub fn settings_arrived(shortcuts: bool, cx: &mut App) {
+    for frame in frames(cx) {
+        let (window, projects) = {
+            let frame = frame.read(cx);
+            let projects: Vec<_> = frame.projects.iter().map(|(w, _)| w.clone()).collect();
+            (frame.window, projects)
+        };
+        window
+            .update(cx, |_, window, cx| {
+                for workspace in projects {
+                    workspace.update(cx, |w, cx| w.settings_arrived(shortcuts, window, cx));
+                }
+            })
+            .ok();
+    }
+}
+
 /// Dit `message` dans chaque fenêtre.
 pub fn announce(message: &str, cx: &mut App) {
     for frame in frames(cx) {
@@ -375,6 +393,82 @@ mod tests {
             frame.close(0, window, cx);
             assert_eq!(frame.projects.len(), 1);
         });
+    }
+
+    /// Un réglage changé ici arrive dans le dossier commun, et un autre venu de là s'applique à tous les projets ouverts.
+    #[gpui_kit::test]
+    fn settings_travel_through_the_common_folder(cx: &mut TestAppContext) {
+        use rsdev_core::partage::{Link, NAME, Side};
+        use rsdev_core::settings::{self, Value};
+        cx.update(gpui_kit::init);
+        let temp = tempfile::tempdir().unwrap();
+        let root = rsdev_core::platform::canonical(temp.path()).unwrap();
+        let dirs = ["un", "deux", "ici", "autre", "commun"].map(|name| root.join(name));
+        for dir in &dirs {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let [first, second, here, other, common] = dirs;
+        let (store, away) = (here.join("state.json"), other.join("state.json"));
+        let (frame, cx) = cx
+            .add_window_view(|window, cx| Frame::new(Some(first), Some(store.clone()), window, cx));
+        frame.update_in(cx, |frame, window, cx| frame.add(Some(second), window, cx));
+        cx.run_until_parked();
+        cx.update(|_, cx| crate::sharing::join(&store, common.clone(), Side::Here, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            Link::load(&store).map(|link| link.dir),
+            Some(common.clone())
+        );
+
+        // L'autre machine rejoint le dossier, puis change un réglage.
+        let trade = |link: &Link, side| {
+            let folder = rsdev_core::partage::read(&common).unwrap();
+            let done = rsdev_core::partage::exchange(&away, link, folder.as_deref(), side).unwrap();
+            if let Some(text) = &done.write {
+                std::fs::write(common.join(NAME), text).unwrap();
+            }
+            done.link
+        };
+        let link = trade(&Link::new(common.clone()), Side::Folder);
+        let mut state = super::State::load(&away);
+        settings::set(&mut state, "tab_size", Value::Text("2".into())).unwrap();
+        state.save(&away).unwrap();
+        let link = trade(&link, Side::Here);
+
+        // Ici, un autre réglage change : les deux se croisent sans se perdre.
+        let active = frame.read_with(cx, |frame, _| frame.active());
+        active.update(cx, |w, cx| w.set_light(true, cx));
+        cx.run_until_parked();
+        frame.read_with(cx, |frame, cx| {
+            for (workspace, _) in &frame.projects {
+                assert_eq!(workspace.read(cx).indentation(), 2);
+            }
+        });
+        trade(&link, Side::Here);
+        assert!(super::State::load(&away).light);
+
+        // Un autre dossier, choisi alors qu'un échange est en cours, le remplace.
+        let moved = root.join("deplace");
+        std::fs::create_dir(&moved).unwrap();
+        cx.update(|_, cx| {
+            crate::sharing::sync(&store, cx);
+            crate::sharing::join(&store, moved.clone(), Side::Here, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(Link::load(&store).map(|link| link.dir), Some(moved.clone()));
+        assert!(moved.join(NAME).is_file());
+        let common = moved;
+
+        // Le dossier disparaît : Kiln le dit, et garde tout.
+        std::fs::remove_dir_all(&common).unwrap();
+        cx.update(|_, cx| crate::sharing::sync(&store, cx));
+        cx.run_until_parked();
+        let sharing = cx.update(|_, cx| crate::sharing::shared(cx));
+        let problem = sharing.read_with(cx, |s, _| s.problem.clone().unwrap());
+        assert!(problem.contains("introuvable"), "{problem}");
+        assert_eq!(super::State::load(&store).tab_size, 2);
+        cx.update(|_, cx| crate::sharing::stop(&store, cx));
+        assert_eq!(Link::load(&store), None);
     }
 
     /// Une tâche survit à son onglet, prévient, et sa notification rouvre son projet dessus.

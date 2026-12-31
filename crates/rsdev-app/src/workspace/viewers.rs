@@ -14,6 +14,10 @@ pub(super) enum Viewer {
         Entity<crate::import_view::ImportView>,
         #[allow(dead_code)] Subscription,
     ),
+    Share(
+        Entity<crate::share_view::ShareView>,
+        #[allow(dead_code)] Subscription,
+    ),
 }
 
 impl Workspace {
@@ -79,6 +83,7 @@ impl Workspace {
         Some(match self.viewer.as_ref()? {
             Viewer::Settings => self.render_settings(cx),
             Viewer::Import(view, _) => view.clone().into_any_element(),
+            Viewer::Share(view, _) => view.clone().into_any_element(),
             Viewer::Database(view, _) => view.clone().into_any_element(),
             Viewer::Image(path) => {
                 v_flex()

@@ -303,6 +303,25 @@ Insiders, VSCodium, Cursor ou Windsurf, montre ce qui a été trouvé et n'impor
   appelle d'autres (`dependsOn`), demande une valeur (`${input:…}`) ou vient d'une extension n'est pas proposée.
 - Les configurations de `.vscode/launch.json` sont lues sur place aussi (voir [Débogueur](#débogueur)). Les profils ne le sont pas.
 
+### Réglages entre vos machines
+
+« Réglages entre vos machines… » (menu Kiln, Réglages ou « Chercher partout ») fait choisir un dossier que vos machines ont en
+commun : iCloud Drive, Dropbox, Syncthing, un partage réseau. Kiln y tient un fichier, `kiln-reglages.json`, et n'envoie rien
+lui-même.
+
+- **Ce qui voyage** : l'apparence, l'éditeur, la qualité du code, les raccourcis repris de VS Code et vos extraits. ⌘ devient Ctrl
+  d'un Mac à un PC et l'inverse ; une combinaison qui emploie les deux touches reste sur sa machine.
+- **Ce qui reste sur chaque machine** : les clés, les projets et ceux que vous avez approuvés, les accords donnés aux agents, les
+  adresses permises, les réglages de sécurité et de performances. Le fichier commun ne peut pas les changer.
+- **La première fois**, si le dossier contient déjà des réglages, Kiln demande lesquels garder. Les extraits présents d'un seul
+  côté sont gardés ; si l'un des vôtres change, l'ancien fichier reste dans `snippets.avant-partage.json`.
+- **Ensuite**, l'échange se fait au lancement, au retour dans Kiln et après chaque réglage changé. Seul ce qui a changé voyage. Si
+  la même valeur a changé sur deux machines entre-temps, la dernière à échanger l'emporte.
+- Une police absente d'une machine n'y change rien, et le choix de l'autre est conservé.
+- Dossier introuvable, ou fichier illisible ou encore incomplet : Kiln le dit et ne touche à rien.
+- « Ne plus partager » garde les réglages de la machine, et le fichier commun pour les autres.
+- Un raccourci retiré sur une autre machine disparaît tout à fait ici au lancement suivant.
+
 ### Confiance par projet
 
 Un dépôt qu'on n'a pas écrit peut faire exécuter du code : un linter dans `node_modules/.bin`, un `build.rs`, un greffon,
@@ -939,7 +958,7 @@ Les reproches qu'on fait aux IDE d'aujourd'hui, un par un, et où en est Kiln. �
 | **Dépendance à un éditeur, licences** | MIT ou Apache-2.0 pour tout le code ; aucun abonnement. Les réglages, raccourcis et extraits de VS Code se reprennent, et ses tâches de projet sont lues. Mais le format des greffons est le nôtre, et ses configurations de lancement ne sont pas lues. | partiel |
 | **Interface surchargée** | Panneaux à la demande, barre latérale masquable, et un mode « concentration » (⇧⌘F12) qui ne laisse que le code. | fait |
 | **Développement distant** | SSH : terminal, dossier distant en miroir local. Pas de Dev Containers ni de WSL distant. | partiel |
-| **Réglages d'une machine à l'autre** | Un seul fichier d'état par machine, sans synchronisation. | pas fait |
+| **Réglages d'une machine à l'autre** | Un fichier dans un dossier que vos machines ont en commun, sans compte ni serveur (voir [Réglages entre vos machines](#réglages-entre-vos-machines)). | fait |
 
 Les mesures se relancent : `scripts/mesurer.sh [projet] [fichier]` (avec `RSDEV_EFFORT=normal|balanced|eco`) ouvre le projet dans une fenêtre jetable à l'état à part et relève mémoire et processeur de Kiln et de ses serveurs. Celles du tableau viennent d'un Mac Apple Silicon et du dépôt de Kiln, un projet lourd ; elles varient d'un passage à l'autre, et personne n'a comparé Kiln à un autre éditeur sur la même machine.
 
@@ -1073,9 +1092,11 @@ les paquets Linux (`scripts/build-linux.sh`) et ceux de Windows (`target/windows
 
 ### Contre les griefs des IDE
 
+- [ ] Partager les réglages entre un vrai Mac et un vrai PC, par iCloud Drive, Dropbox ou Syncthing : essayé avec deux machines
+  simulées et un dossier local.
 - [ ] Essayer les limites des serveurs autres que `rust-analyzer` sur un très gros projet Java ou Angular, où elles pourraient compter.
 - [ ] Essayer « Économe sur batterie » sur un portable débranché.
-- [ ] Dev Containers et WSL distant ; synchroniser les réglages d'une machine à l'autre.
+- [ ] Dev Containers et WSL distant.
 - [ ] Comparer Kiln à un autre éditeur sur la même machine et le même projet.
 
 ### Plus tard
