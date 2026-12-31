@@ -180,10 +180,11 @@ pub const TOOLS: &[Tool] = &[
         label: "Serveur Java (jdtls)",
         purpose: "Complétion et erreurs du Java",
         probes: &[Program("jdtls")],
-        needs: &["jdk", "node"],
+        needs: &["jdk", "node", "python-tools"],
+        // La dernière version qui accepte Java 21 : les suivantes demandent Java 25, quoi qu'en dise la doc de la 1.63.0. Son `.bat` finit par une pause, d'où `python`.
         commands: &[
-            r#"New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\RSDev\tools\jdtls", "$env:APPDATA\npm" | Out-Null; $tar = Join-Path $env:TEMP "jdtls.tar.gz"; Invoke-WebRequest -UseBasicParsing -Uri "https://download.eclipse.org/jdtls/snapshots/jdt-language-server-latest.tar.gz" -OutFile $tar; tar -xzf $tar -C "$env:LOCALAPPDATA\RSDev\tools\jdtls"; Assert-Ok; Remove-Item $tar"#,
-            r#"Set-Content -Path "$env:APPDATA\npm\jdtls.cmd" -Value "@echo off`r`ncall `"$env:LOCALAPPDATA\RSDev\tools\jdtls\bin\jdtls.bat`" %*""#,
+            r#"$tar = Join-Path $env:TEMP "jdtls.tar.gz"; Invoke-WebRequest -UseBasicParsing -Uri "https://download.eclipse.org/jdtls/milestones/1.61.0/jdt-language-server-1.61.0-202609031315.tar.gz" -OutFile $tar; if ((Get-FileHash $tar).Hash -ne "338e7e73d61836651ba2453919a0d34fa763eb4e7c03342092309bffb8934c64") { throw "Archive inattendue" }; if (Test-Path "$env:LOCALAPPDATA\RSDev\tools\jdtls") { Remove-Item -Recurse -Force "$env:LOCALAPPDATA\RSDev\tools\jdtls" }; New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\RSDev\tools\jdtls", "$env:APPDATA\npm" | Out-Null; tar -xzf $tar -C "$env:LOCALAPPDATA\RSDev\tools\jdtls"; Assert-Ok; Remove-Item $tar"#,
+            r#"Set-Content -Path "$env:APPDATA\npm\jdtls.cmd" -Value "@echo off`r`npython `"$env:LOCALAPPDATA\RSDev\tools\jdtls\bin\jdtls`" %*""#,
         ],
     },
     Tool {

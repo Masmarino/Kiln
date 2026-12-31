@@ -551,6 +551,27 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "demande typescript-language-server"]
+    fn real_typescript_server_reports_errors_and_completes() {
+        check_component("compter.ts", SCRIPT);
+    }
+
+    #[test]
+    #[ignore = "demande jdtls et un JDK"]
+    fn real_java_server_reports_errors_and_completes() {
+        check_server(
+            &[(
+                "Main.java",
+                "record Person(String firstName) {}\n\nclass Main {\n    public static void main(String[] args) {\n        int count = \"trois\";\n        Person person = new Person(\"Ada\");\n        person.firstName();\n    }\n}\n",
+            )],
+            "Main.java",
+            "Type mismatch",
+            "person.firstName",
+            "firstName",
+        );
+    }
+
+    #[test]
     #[ignore = "demande svelteserver"]
     fn real_svelte_server_reports_errors_and_completes() {
         let source = format!("<script lang=\"ts\">\n{SCRIPT}</script>\n\n<p>{{count}}</p>\n");

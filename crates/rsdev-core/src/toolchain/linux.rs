@@ -173,8 +173,9 @@ pub const TOOLS: &[Tool] = &[
         purpose: "Complétion et erreurs du Java",
         probes: &[Program("jdtls")],
         needs: &["jdk"],
+        // La dernière version qui accepte Java 21, celui d'Ubuntu 24.04 : les suivantes demandent Java 25, quoi qu'en dise la doc de la 1.63.0.
         commands: &[
-            r#"work=$(mktemp -d) && curl -fL -o "$work/jdtls.tar.gz" https://download.eclipse.org/jdtls/milestones/1.64.0/jdt-language-server-1.64.0-202612071418.tar.gz && echo "3621cbc4649c676873676bfde8bcf07bf3ed08da19e04bd98ab8aff5debdf6fd  $work/jdtls.tar.gz" | sha256sum -c - && mkdir -p "$HOME/.local/share/jdtls" "$HOME/.local/bin" && tar -xzf "$work/jdtls.tar.gz" -C "$HOME/.local/share/jdtls" && ln -sf "$HOME/.local/share/jdtls/bin/jdtls" "$HOME/.local/bin/jdtls" && rm -rf "${work:?}""#,
+            r#"work=$(mktemp -d) && curl -fL -o "$work/jdtls.tar.gz" https://download.eclipse.org/jdtls/milestones/1.61.0/jdt-language-server-1.61.0-202609031315.tar.gz && echo "338e7e73d61836651ba2453919a0d34fa763eb4e7c03342092309bffb8934c64  $work/jdtls.tar.gz" | sha256sum -c - && rm -rf "${HOME:?}/.local/share/jdtls" && mkdir -p "$HOME/.local/share/jdtls" "$HOME/.local/bin" && tar -xzf "$work/jdtls.tar.gz" -C "$HOME/.local/share/jdtls" && ln -sf "$HOME/.local/share/jdtls/bin/jdtls" "$HOME/.local/bin/jdtls" && rm -rf "${work:?}""#,
         ],
     },
     Tool {
