@@ -101,6 +101,15 @@ impl Workspace {
             )
             .child(
                 h_flex().child(
+                    Button::new("settings-share")
+                        .label("Entre vos machines…")
+                        .ghost()
+                        .xsmall()
+                        .on_click(cx.listener(|this, _, window, cx| this.show_share(window, cx))),
+                ),
+            )
+            .child(
+                h_flex().child(
                     Button::new("settings-reset")
                         .label("Rétablir par défaut")
                         .ghost()
@@ -445,6 +454,11 @@ impl Workspace {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn indentation(&self) -> usize {
+        self.state.tab_size
+    }
+
     /// Applique aux éditeurs déjà ouverts ce qui se règle à chaud.
     pub(super) fn apply_editor_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let state = self.state.clone();
@@ -484,8 +498,60 @@ impl Workspace {
         let mut saved = State::load(store);
         settings::copy(&self.state, &mut saved);
         if let Err(error) = saved.save(store) {
-            self.report(format!("Réglages non enregistrés : {error}"), cx);
+            return self.report(format!("Réglages non enregistrés : {error}"), cx);
         }
+        self.share_settings(cx);
+    }
+
+    /// Échange avec le dossier commun, si un a été choisi.
+    pub(super) fn share_settings(&self, cx: &mut Context<Self>) {
+        if let Some(store) = &self.store {
+            crate::sharing::sync(store, cx);
+        }
+    }
+
+    /// Applique les réglages qu'une autre machine a changés.
+    pub(crate) fn settings_arrived(
+        &mut self,
+        shortcuts: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync_settings();
+        self.apply_theme(window, cx);
+        self.apply_hints(cx);
+        self.apply_editor_options(window, cx);
+        self.apply_lint(cx);
+        if shortcuts {
+            super::bind_keys(cx);
+            super::bind_shortcuts(&self.state.shortcuts, cx);
+        }
+        cx.notify();
+    }
+
+    /// Choisit ce dossier commun sans passer par la fenêtre du système.
+    #[cfg(feature = "capture")]
+    pub(crate) fn share_in(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_share(window, cx);
+        if let Some(Viewer::Share(view, _)) = &self.viewer {
+            view.update(cx, |view, cx| view.pick(dir, cx));
+        }
+    }
+
+    pub(super) fn show_share(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(store) = self.store.clone() else {
+            return;
+        };
+        let view = cx.new(|cx| crate::share_view::ShareView::new(store, cx));
+        let subscription = cx.subscribe_in(
+            &view,
+            window,
+            |this, _, _: &crate::share_view::Close, window, cx| this.close_viewer(window, cx),
+        );
+        self.commit = None;
+        self.review = None;
+        self.viewer = Some(Viewer::Share(view, subscription));
+        cx.notify();
     }
 
     /// Grossit ou réduit le code de `steps` points ; `None` revient à la taille d'origine.
@@ -499,7 +565,7 @@ impl Workspace {
         self.save_settings(|state| state.font_size = steps.map(|_| size), cx);
     }
 
-    pub(super) fn set_light(&mut self, light: bool, cx: &mut Context<Self>) {
+    pub(crate) fn set_light(&mut self, light: bool, cx: &mut Context<Self>) {
         appearance::set_dark(!light, cx);
         appearance::set_code_size(self.state.font_size, cx);
         self.save_settings(

@@ -223,6 +223,11 @@ pub(super) fn commands() -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
             "",
             ImportVsCode,
         ),
+        entry(
+            "Réglages entre vos machines : dossier commun…",
+            "",
+            ShareSettings,
+        ),
         entry("Conteneurs Docker", "", ShowDocker),
         entry("Pull requests et issues GitHub", "", ShowGithub),
         entry("Pods Kubernetes", "", ShowKube),
@@ -469,6 +474,7 @@ impl Workspace {
         self.state = State::load(&path);
         self.load_plugins();
         self.store = Some(path);
+        self.share_settings(cx);
         self.sidebar = !self.state.hide_sidebar;
         self.apply_theme(window, cx);
         crate::lsp::HINTS.store(!self.state.hide_hints, std::sync::atomic::Ordering::Relaxed);

@@ -27,6 +27,7 @@ pub mod mysql;
 pub mod occurrence;
 pub mod oracle;
 pub mod outline;
+pub mod partage;
 pub mod partial;
 pub mod platform;
 pub mod plugins;

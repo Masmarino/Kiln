@@ -148,6 +148,33 @@ pub fn defaults(mac: bool) -> Vec<Shortcut> {
         .collect()
 }
 
+/// La combinaison de `action` sur l'autre clavier : ⌘ devient Ctrl, et Ctrl devient ⌘. Rien si l'action n'est pas de celles
+/// qui se règlent, ou si la combinaison emploie les deux touches et n'a pas d'équivalent.
+pub fn carried(keys: &str, action: &str, from_mac: bool, to_mac: bool) -> Option<String> {
+    let mut rows = COMMANDS
+        .iter()
+        .filter(|(_, a, _, _)| *a == action)
+        .peekable();
+    rows.peek()?;
+    if from_mac == to_mac {
+        return Some(keys.to_owned());
+    }
+    // VS Code a parfois choisi une tout autre combinaison pour l'autre clavier.
+    let usual = rows
+        .map(|(_, _, mac, other)| if from_mac { (mac, other) } else { (other, mac) })
+        .find(|(from, to)| **from == keys && !to.is_empty());
+    if let Some((_, to)) = usual {
+        return Some((*to).to_owned());
+    }
+    let (from, to) = if from_mac {
+        ("cmd-", "ctrl-")
+    } else {
+        ("ctrl-", "cmd-")
+    };
+    let both = keys.split(' ').any(|k| k.contains(from) && k.contains(to));
+    (!both).then(|| keys.replace(from, to))
+}
+
 /// Les éditeurs de cette famille installés pour l'utilisateur.
 pub fn sources() -> Vec<Source> {
     let base = if cfg!(windows) {

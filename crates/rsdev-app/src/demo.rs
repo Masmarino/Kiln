@@ -201,6 +201,7 @@ fn step(name: &str, value: &str, frame: &Entity<Frame>, window: &mut Window, cx:
             }
         }
         "trust" => this.set_trust(true, cx),
+        "share" => this.share_in(value.into(), window, cx),
         "run" => this.run_named(Some(value), cx),
         "term" => {
             this.toggle_terminal(window, cx);
