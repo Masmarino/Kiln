@@ -7,4 +7,4 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [dependencies]
-zbus6 = { package = "zbus", version = "6.8", default-features = false }
+zbus6 = { package = "zbus", version = "6.10", default-features = false }

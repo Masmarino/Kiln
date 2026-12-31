@@ -13,4 +13,4 @@ url = ["zbus6/url"]
 uuid = ["zbus6/uuid"]
 
 [dependencies]
-zbus6 = { package = "zbus", version = "6.8", default-features = false }
+zbus6 = { package = "zbus", version = "6.10", default-features = false }
